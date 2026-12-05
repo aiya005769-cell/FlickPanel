@@ -14,7 +14,7 @@ internal sealed class App : Application
     static void Main()
     {
         using var mutex = new Mutex(true, "FlickPanel.SingleInstance", out bool first);
-        if (!first) return; // 二重起動しない
+        if (!first && !TakeOverFromRunning(mutex)) return; // もう動いている → そちらにパネルを出してもらって終わり
 
         // タッチ・ペンを Windows の Pointer（WM_POINTER）で受け取る。
         // 古い方式（WISP）は、画面ロックや画面設定の変化のときに WPF の内部で例外を出して落ちることがあった
@@ -27,6 +27,55 @@ internal sealed class App : Application
         // UI スレッドの予期しないエラーは記録して続ける（キーボードが消えるよりよい）
         app.DispatcherUnhandledException += (_, e) => { LogCrash("ui", e.Exception); e.Handled = true; };
         app.Run();
+    }
+
+    const string ShowRequestName = "FlickPanel.ShowRequest", ShowAckName = "FlickPanel.ShowAck";
+
+    /// <summary>
+    /// 2 回目に起動されたとき：動いている FlickPanel にパネルを出すよう頼む（exe を開いたのに何も出ない、をなくす）。
+    /// 返事がない（終了の途中で止まっている・固まっている）ときは、それを終わらせて自分が起動する。
+    /// </summary>
+    /// <returns>true = 自分が起動を続ける</returns>
+    static bool TakeOverFromRunning(Mutex mutex)
+    {
+        try
+        {
+            using var request = new EventWaitHandle(false, EventResetMode.AutoReset, ShowRequestName);
+            using var ack = new EventWaitHandle(false, EventResetMode.AutoReset, ShowAckName);
+            request.Set();
+            if (ack.WaitOne(TimeSpan.FromSeconds(3))) return false; // 動いている方がパネルを出した
+        }
+        catch (Exception) { }
+
+        LogCrash("takeover", new Exception("動いている FlickPanel が応答しないので終了させて起動し直します"));
+        int self = Environment.ProcessId;
+        foreach (var p in System.Diagnostics.Process.GetProcessesByName("FlickPanel"))
+        {
+            if (p.Id == self) continue;
+            try { p.Kill(); p.WaitForExit(3000); } catch (Exception) { }
+        }
+        try { return mutex.WaitOne(TimeSpan.FromSeconds(3)); }
+        catch (AbandonedMutexException) { return true; } // 前のプロセスが持ったまま終わった → 引き継げている
+    }
+
+    /// <summary>2 回目の起動からの「パネルを出して」を待つ（別スレッド）</summary>
+    void ListenShowRequests()
+    {
+        var t = new Thread(() =>
+        {
+            try
+            {
+                using var request = new EventWaitHandle(false, EventResetMode.AutoReset, ShowRequestName);
+                using var ack = new EventWaitHandle(false, EventResetMode.AutoReset, ShowAckName);
+                while (request.WaitOne())
+                {
+                    // UI スレッドで実際に出せたら返事をする（固まっていたら返事は出ない）
+                    Dispatcher.BeginInvoke(() => { ShowPanel(); ack.Set(); });
+                }
+            }
+            catch (Exception) { }
+        }) { IsBackground = true, Name = "FlickPanel.ShowRequests" };
+        t.Start();
     }
 
     static void LogCrash(string kind, Exception? ex)
@@ -51,6 +100,7 @@ internal sealed class App : Application
         // 起動しただけでは出さない（タスクトレイに常駐）。ウィンドウの中身だけ先に作っておく
         new System.Windows.Interop.WindowInteropHelper(_panel).EnsureHandle();
         CreateTray();
+        ListenShowRequests();
 
         // 入力欄を指でタッチしたら出し、入力欄以外に移ったら隠す（Windows のタッチキーボードと同じ）
         _settings = settings;
@@ -69,7 +119,11 @@ internal sealed class App : Application
 
         // モニターをつないだ・外したら、パネルが見えない場所に残らないようにする
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged += (_, _) =>
-            _panel.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, () => _panel.EnsureOnScreen());
+            _panel.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, () =>
+            {
+                TouchPoint.Reset(); // タッチ画面の割り当て先を読み直す
+                _panel.EnsureOnScreen();
+            });
     }
     FlickPanel.Core.FlickSettings _settings = new();
     TouchFocusWatcher? _touch;
@@ -131,6 +185,14 @@ internal sealed class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        // 終了の後片付けがどこかで止まっても、3 秒で必ずプロセスを終わらせる
+        // （残ったままだと、次に exe を開いても「もう動いている」と判断されて起動しない）
+        new Thread(() =>
+        {
+            Thread.Sleep(3000);
+            LogCrash("exit", new Exception("終了処理が 3 秒で終わらなかったので強制終了しました"));
+            System.Diagnostics.Process.GetCurrentProcess().Kill();
+        }) { IsBackground = true }.Start();
         if (_tray != null)
         {
             _tray.Visible = false; // 終了後にアイコンが残らないように

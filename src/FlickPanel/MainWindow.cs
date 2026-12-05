@@ -433,12 +433,39 @@ internal sealed class MainWindow : Window
         var wa = Native.WorkAreaDip(new WindowInteropHelper(this).Handle);
         double w = Math.Clamp(_resizeStartW + (p.X - _resizeStartScreen.X), MinPanelWidth, Math.Max(MinPanelWidth, wa.Right - (Left + _g)));
         double h = Math.Clamp(_resizeStartH + (p.Y - _resizeStartScreen.Y), MinPanelHeight, Math.Max(MinPanelHeight, wa.Bottom - (Top + _g)));
-        ApplySize(Math.Round(w), Math.Round(h));
+        _pendingSize = new Size(Math.Round(w), Math.Round(h));
+        RequestFrame();
+    }
+
+    // 指の動きは 1 秒に何百回も届くので、大きさ・位置の変更は画面の描画 1 回につき 1 回にまとめる
+    Size? _pendingSize;
+    Point? _pendingPos;
+    bool _frameRequested;
+
+    void RequestFrame()
+    {
+        if (_frameRequested) return;
+        _frameRequested = true;
+        CompositionTarget.Rendering += OnFrame;
+    }
+
+    void OnFrame(object? sender, EventArgs e)
+    {
+        CompositionTarget.Rendering -= OnFrame;
+        _frameRequested = false;
+        FlushPending();
+    }
+
+    void FlushPending()
+    {
+        if (_pendingSize is { } s) { _pendingSize = null; ApplySize(s.Width, s.Height); }
+        if (_pendingPos is { } p) { _pendingPos = null; Left = p.X; Top = p.Y; }
     }
 
     void EndResize(int id)
     {
         if (_resizeId != id) return;
+        FlushPending();
         _resizeId = null;
         _s.PanelWidth = Math.Round(Width - _g * 2);
         _s.PanelHeight = Math.Round(Height - _g * 2);
@@ -1496,13 +1523,14 @@ internal sealed class MainWindow : Window
     {
         if (_dragId != id) return;
         var p = ScreenDip(local);
-        Left = _dragStartLeft + (p.X - _dragStartScreen.X);
-        Top = _dragStartTop + (p.Y - _dragStartScreen.Y);
+        _pendingPos = new Point(_dragStartLeft + (p.X - _dragStartScreen.X), _dragStartTop + (p.Y - _dragStartScreen.Y));
+        RequestFrame();
     }
 
     void EndDrag(int id)
     {
         if (_dragId != id) return;
+        FlushPending();
         _dragId = null;
         SavePanelPosition();
     }

@@ -82,9 +82,19 @@ internal sealed class TouchFocusWatcher : IDisposable
 
     IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
-        if (msg == WM_INPUT) TouchedFrom("raw");
+        if (msg == WM_INPUT)
+        {
+            if (_enabled() && TouchPoint.Read(lParam) is { } p) { _rawPt = p; _rawPtTime = DateTime.UtcNow; }
+            TouchedFrom("raw");
+        }
         return IntPtr.Zero;
     }
+
+    // タッチスクリーンの生データから読んだ、最後に指が触れていた位置（物理ピクセル）
+    Native.POINT _rawPt;
+    DateTime _rawPtTime = DateTime.MinValue;
+    // 前回調べたときにフォーカスがあった要素（フォーカスが新しい入力欄に移ったかを見る）
+    int[]? _lastFocusId;
 
     /// <summary>画面のどこかがタッチされた（UI スレッドで呼ぶ）</summary>
     public void Touched() => TouchedFrom("hook");
@@ -125,8 +135,12 @@ internal sealed class TouchFocusWatcher : IDisposable
         if (_checking) { _again = true; return; }
         _checking = true;
         var dispatcher = _touchQuiet.Dispatcher;
-        // 最後にタッチした位置（指で触ると、見えないマウスカーソルもそこへ動く）
-        Native.POINT? touchPt = Native.GetCursorPos(out var cp) ? cp : null;
+        // 最後にタッチした位置。タッチスクリーンの生データから読めていればそれ、
+        // なければカーソル位置（メモ帳などは指で触るとカーソルもそこへ動く。Chrome などは動かない）
+        Native.POINT? touchPt = DateTime.UtcNow - _rawPtTime < TouchValid ? _rawPt
+            : Native.GetCursorPos(out var cp) ? cp : null;
+        string ptSource = DateTime.UtcNow - _rawPtTime < TouchValid ? "raw" : "cursor";
+        var lastFocus = _lastFocusId;
         // UI Automation は他のプロセスに問い合わせるので、UI スレッドを止めないよう別スレッドで
         Task.Run(() =>
         {
@@ -134,11 +148,15 @@ internal sealed class TouchFocusWatcher : IDisposable
             bool inside = false; // タッチした位置がその入力欄の上か
             Native.POINT? at = null;
             string info = "focus=null";
+            int[]? focusId = null;
+            bool changed = false; // 前回からフォーカスが別の要素に移ったか
             try
             {
                 var e = AutomationElement.FocusedElement;
                 if (e != null)
                 {
+                    try { focusId = e.GetRuntimeId(); } catch (Exception) { }
+                    changed = focusId != null && (lastFocus == null || !focusId.SequenceEqual(lastFocus));
                     string proc;
                     try { proc = System.Diagnostics.Process.GetProcessById(e.Current.ProcessId).ProcessName; } catch (Exception) { proc = e.Current.ProcessId.ToString(); }
                     info = $"focus={e.Current.ControlType.ProgrammaticName.Replace("ControlType.", "")} class={e.Current.ClassName} proc={proc}";
@@ -155,16 +173,19 @@ internal sealed class TouchFocusWatcher : IDisposable
                 }
             }
             catch (Exception ex) { info += " error=" + ex.GetType().Name; } // 要素が消えた・応答がないなど
+            if (text == true) info += $" touch={ptSource}{(inside ? ":on-field" : ":off-field")}{(changed ? " new-focus" : "")}";
             dispatcher.BeginInvoke(() =>
             {
                 _checking = false;
-                Apply(text, inside, at, info);
+                if (focusId != null) _lastFocusId = focusId;
+                Apply(text, inside || changed, at, info);
                 if (_again) { _again = false; Evaluate(); }
             });
         });
     }
 
-    void Apply(bool? text, bool inside, Native.POINT? at, string info)
+    /// <param name="byTouch">その入力欄を指でタッチした（触った位置が欄の上、またはタッチの直後にフォーカスがその欄へ移った）</param>
+    void Apply(bool? text, bool byTouch, Native.POINT? at, string info)
     {
         var now = DateTime.UtcNow;
         bool touchedPanel = now - _lastPanelTouch < PanelGrace;
@@ -172,9 +193,9 @@ internal sealed class TouchFocusWatcher : IDisposable
         string action;
         if (text == true)
         {
-            // 入力欄：直前にその入力欄そのものを指でタッチしていたときだけ出す
+            // 入力欄：直前にその入力欄を指でタッチしていたときだけ出す
             // （入力欄にフォーカスが残ったまま、ページをスクロールした・別の所を触った、では出さない）
-            if (recentTouch && !touchedPanel && inside) { _show(at); action = "show"; }
+            if (recentTouch && !touchedPanel && byTouch) { _show(at); action = "show"; }
             else action = touchedPanel ? "keep (panel touched)"
                 : !recentTouch ? "keep (no recent touch)"
                 : "keep (touched outside the field)";
@@ -224,7 +245,12 @@ internal sealed class TouchFocusWatcher : IDisposable
     {
         _touchQuiet.Stop();
         _focusQuiet.Stop();
-        try { Automation.RemoveAutomationFocusChangedEventHandler(_focusHandler); } catch (Exception) { }
+        // UI Automation のイベント解除は UI スレッドで呼ぶと止まることがあるので、別スレッドで少しだけ待つ
+        var t = Task.Run(() =>
+        {
+            try { Automation.RemoveAutomationFocusChangedEventHandler(_focusHandler); } catch (Exception) { }
+        });
+        t.Wait(TimeSpan.FromSeconds(1));
         _sink.Dispose();
     }
 }

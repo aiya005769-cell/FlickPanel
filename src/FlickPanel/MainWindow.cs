@@ -217,14 +217,34 @@ internal sealed class MainWindow : Window
         right.Children.Add(IconButton(PasteIcon, "貼り付け（Ctrl+V）", () => { FinishForShortcut(); KeySender.SendPaste(); }));
         right.Children.Add(_closeButton);
         titleGrid.Children.Add(right);
-        // 細いパネルでは真ん中の「━━━」がボタンと重なるので消す（帯のどこを持っても動かせるのは同じ）
+        // 移動用の「━━━」は真ん中に置く。細いパネルでボタンと重なるときは、左右のボタンの間に寄せ、
+        // それでも狭ければボタンを少し細くし、線も短くする（消さない）
+        grip.HorizontalAlignment = HorizontalAlignment.Left;
+        var titleButtons = new List<FrameworkElement> { _micButton, _snipButton, (FrameworkElement)right.Children[0], (FrameworkElement)right.Children[1] };
+        double TextWidth(string s) => new FormattedText(s, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight,
+            new Typeface(grip.FontFamily, grip.FontStyle, grip.FontWeight, grip.FontStretch), grip.FontSize, grip.Foreground,
+            VisualTreeHelper.GetDpi(grip).PixelsPerDip).WidthIncludingTrailingWhitespace;
         void FitHandle()
         {
-            double side = Math.Max(left.ActualWidth, right.ActualWidth);
-            grip.Visibility = titleGrid.ActualWidth / 2 - side >= 30 ? Visibility.Visible : Visibility.Hidden;
+            double w = titleGrid.ActualWidth;
+            if (w <= 0) return;
+            // 今のボタン幅を基準に、ボタンを標準（44）に戻したときの左右の端を出す
+            double cur = _micButton.Width, extra = 2 * (44 - cur);
+            double from = left.ActualWidth + extra, to = w - right.ActualWidth - extra;
+            double bw = 44;
+            if (to - from < TextWidth("━━━") + 16) { bw = 34; from -= 20; to += 20; }
+            foreach (var b in titleButtons) b.Width = bw;
+            string text = "━";
+            foreach (var t in new[] { "━━━", "━━" })
+                if (TextWidth(t) + 8 <= to - from) { text = t; break; }
+            grip.Text = text;
+            double gw = TextWidth(text);
+            double x = Math.Clamp(w / 2 - gw / 2, from + 4, Math.Max(from + 4, to - 4 - gw));
+            grip.Margin = new Thickness(x, 0, 0, 0);
         }
         titleGrid.SizeChanged += (_, _) => FitHandle();
         left.SizeChanged += (_, _) => FitHandle(); // 聞き取り中の文で左側が伸びたとき
+        right.SizeChanged += (_, _) => FitHandle();
         _titleBar.Child = titleGrid;
         _titleBar.TouchDown += TitleTouchDown;
         _titleBar.TouchMove += TitleTouchMove;

@@ -259,9 +259,9 @@ internal sealed class MainWindow : Window
     static Brush Freeze(Brush b) { b.Freeze(); return b; }
     double _g; // 周りの帯の幅（DIP）
 
-    // 右の列のキーの高さ（段の数）。上から ⌫・隠す・空白・改行。改行を長く、隠す・空白を少し短く
+    // 右の列のキーの高さ（段の数）。上から ⌫・隠す・空白・改行。改行を少し長く、隠すを少し短く
     const int Units = 5;
-    static readonly int[] RightUnits = [5, 4, 4, 7];
+    static readonly int[] RightUnits = [5, 4, 5, 6];
 
     /// <summary>r 行 c 列のキーが占める段（開始・段数）</summary>
     static (int start, int span) RowUnits(int r, int c)

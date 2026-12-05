@@ -125,10 +125,13 @@ internal sealed class TouchFocusWatcher : IDisposable
         if (_checking) { _again = true; return; }
         _checking = true;
         var dispatcher = _touchQuiet.Dispatcher;
+        // 最後にタッチした位置（指で触ると、見えないマウスカーソルもそこへ動く）
+        Native.POINT? touchPt = Native.GetCursorPos(out var cp) ? cp : null;
         // UI Automation は他のプロセスに問い合わせるので、UI スレッドを止めないよう別スレッドで
         Task.Run(() =>
         {
             bool? text = null; // null = わからない（何もしない）
+            bool inside = false; // タッチした位置がその入力欄の上か
             Native.POINT? at = null;
             string info = "focus=null";
             try
@@ -145,20 +148,23 @@ internal sealed class TouchFocusWatcher : IDisposable
                     text = IsTextInput(e);
                     var b = e.Current.BoundingRectangle;
                     if (text == true && !b.IsEmpty && b.Width > 0)
+                    {
                         at = new Native.POINT { X = (int)(b.Left + b.Width / 2), Y = (int)(b.Top + b.Height / 2) };
+                        inside = touchPt is { } t && IsTouchOnField(t, b, e.Current.ProcessId);
+                    }
                 }
             }
             catch (Exception ex) { info += " error=" + ex.GetType().Name; } // 要素が消えた・応答がないなど
             dispatcher.BeginInvoke(() =>
             {
                 _checking = false;
-                Apply(text, at, info);
+                Apply(text, inside, at, info);
                 if (_again) { _again = false; Evaluate(); }
             });
         });
     }
 
-    void Apply(bool? text, Native.POINT? at, string info)
+    void Apply(bool? text, bool inside, Native.POINT? at, string info)
     {
         var now = DateTime.UtcNow;
         bool touchedPanel = now - _lastPanelTouch < PanelGrace;
@@ -166,13 +172,29 @@ internal sealed class TouchFocusWatcher : IDisposable
         string action;
         if (text == true)
         {
-            // 入力欄：直前に（パネル以外を）指でタッチしていたら出す
-            if (recentTouch && !touchedPanel) { _show(at); action = "show"; }
-            else action = touchedPanel ? "keep (panel touched)" : "keep (no recent touch)";
+            // 入力欄：直前にその入力欄そのものを指でタッチしていたときだけ出す
+            // （入力欄にフォーカスが残ったまま、ページをスクロールした・別の所を触った、では出さない）
+            if (recentTouch && !touchedPanel && inside) { _show(at); action = "show"; }
+            else action = touchedPanel ? "keep (panel touched)"
+                : !recentTouch ? "keep (no recent touch)"
+                : "keep (touched outside the field)";
         }
         else if (text == false) { _hide(); action = "hide"; }
         else action = "unknown";
         if (!touchedPanel) Log($"{info} text={text?.ToString() ?? "?"} -> {action}"); // パネルのキーを打つたびの記録は省く
+    }
+
+    /// <summary>
+    /// タッチした位置が入力欄の上か（指の太さの分、少し広めに見る）。
+    /// タスクバーの検索だけは、押した所（タスクバー）と入力欄（開いた検索画面）が離れているので例外にする。
+    /// </summary>
+    static bool IsTouchOnField(Native.POINT t, System.Windows.Rect b, int pid)
+    {
+        const double Slack = 16; // 物理ピクセル
+        if (t.X >= b.Left - Slack && t.X <= b.Right + Slack && t.Y >= b.Top - Slack && t.Y <= b.Bottom + Slack)
+            return true;
+        try { return System.Diagnostics.Process.GetProcessById(pid).ProcessName == "SearchHost"; }
+        catch (Exception) { return false; }
     }
 
     /// <summary>文字を入力できる欄か。読み取り専用の欄・ボタン・Web ページ本体などは除く。</summary>
@@ -193,7 +215,9 @@ internal sealed class TouchFocusWatcher : IDisposable
                 || cls.Contains("RICHEDIT", StringComparison.OrdinalIgnoreCase)
                 || cls == "_WwG" || cls == "Scintilla";
         }
-        return readOnly == false; // 編集できるコンボボックスなど
+        // 文字を打てるコンボボックス（Google の検索欄など）だけ。
+        // ラジオボタン・チェックボックス・一覧の項目（デスクトップのアイコンなど）も書き換え可能な値を持つことがあるが、入力欄ではない
+        return c.ControlType == ControlType.ComboBox && readOnly == false;
     }
 
     public void Dispose()

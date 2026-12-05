@@ -22,6 +22,13 @@ public sealed class FlickSettings
     public double? PanelY { get; set; }
     public double Opacity { get; set; } = 0.95;
     /// <summary>
+    /// パネルの周りの「押しても何も起きない」帯の幅（DIP）。キーを打つ手が周りに触れても、
+    /// 後ろのタブやボタンが押されないようにする。0 でなし
+    /// </summary>
+    public double GuardMargin { get; set; } = 40;
+    /// <summary>改行キーを長押しすると Shift+Enter（送信せずに行を変える）になるまでの時間（ms）</summary>
+    public int EnterLongPressMs { get; set; } = 450;
+    /// <summary>
     /// false（既定）：かなをそのまま入れて、パネル上部の候補バーで変換する。
     /// true：かなをローマ字で Microsoft IME に送り、変換は IME に任せる（候補バーは使わない）。
     /// </summary>
@@ -47,6 +54,9 @@ public sealed class FlickSettings
         if (PanelWidth is { } w && !(w >= 100)) PanelWidth = null;
         if (PanelHeight is { } h && !(h >= 100)) PanelHeight = null;
         if (!(Opacity >= 0.2 && Opacity <= 1.0)) Opacity = 0.95;
+        if (!(GuardMargin >= 0)) GuardMargin = 40;
+        GuardMargin = Math.Min(GuardMargin, 200);
+        EnterLongPressMs = Math.Clamp(EnterLongPressMs, 150, 3000);
         return this;
     }
 }

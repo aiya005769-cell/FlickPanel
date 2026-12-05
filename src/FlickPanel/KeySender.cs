@@ -78,6 +78,35 @@ internal static class KeySender
         ]);
     }
 
+    /// <summary>Win+Shift+S（範囲を選ぶスクリーンショット）を押す。</summary>
+    public static void SendWinShiftS()
+    {
+        const ushort VK_LWIN = 0x5B, VK_LSHIFT = 0xA0, VK_S = 0x53;
+        Dispatch(
+        [
+            Key(VK_LWIN, 0, KEYEVENTF_EXTENDEDKEY),
+            Key(VK_LSHIFT, 0, 0),
+            Key(VK_S, 0, 0),
+            Key(VK_S, 0, KEYEVENTF_KEYUP),
+            Key(VK_LSHIFT, 0, KEYEVENTF_KEYUP),
+            Key(VK_LWIN, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP),
+        ]);
+    }
+
+    /// <summary>Shift+Enter（チャットなどで、送信せずに行を変える）を押す。</summary>
+    public static void SendShiftEnter()
+    {
+        const ushort VK_LSHIFT = 0xA0;
+        ushort shift = (ushort)MapVirtualKey(VK_LSHIFT, 0), enter = (ushort)MapVirtualKey(VK_RETURN, 0);
+        Dispatch(
+        [
+            Key(VK_LSHIFT, shift, KEYEVENTF_SCANCODE),
+            Key(VK_RETURN, enter, KEYEVENTF_SCANCODE),
+            Key(VK_RETURN, enter, KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP),
+            Key(VK_LSHIFT, shift, KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP),
+        ]);
+    }
+
     static INPUT Key(ushort vk, ushort scan, uint flags) => new()
     {
         type = INPUT_KEYBOARD,

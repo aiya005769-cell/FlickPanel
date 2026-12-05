@@ -145,7 +145,8 @@ internal sealed class MainWindow : Window
 
     void BuildUi()
     {
-        for (int r = 0; r < Rows; r++) _keysHost.RowDefinitions.Add(new RowDefinition());
+        // 1 行を Units 段に分け、右の列（⌫・隠す・空白・改行）だけ高さを変えられるようにする
+        for (int r = 0; r < Rows * Units; r++) _keysHost.RowDefinitions.Add(new RowDefinition());
         for (int c = 0; c < Cols; c++) _keysHost.ColumnDefinitions.Add(new ColumnDefinition());
 
         for (int r = 0; r < Rows; r++)
@@ -153,7 +154,9 @@ internal sealed class MainWindow : Window
         {
             var def = new KeyDef();
             BuildKey(def);
-            Grid.SetRow(def.Element, r);
+            var (start, span) = RowUnits(r, c);
+            Grid.SetRow(def.Element, start);
+            Grid.SetRowSpan(def.Element, span);
             Grid.SetColumn(def.Element, c);
             _keysHost.Children.Add(def.Element);
             _keys[r, c] = def;
@@ -204,6 +207,7 @@ internal sealed class MainWindow : Window
         BuildMicButton();
         var left = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Left };
         left.Children.Add(_micButton);
+        left.Children.Add(_snipButton);
         left.Children.Add(_voiceText);
         left.Children.Add(_debugText);
         titleGrid.Children.Add(left);
@@ -227,15 +231,32 @@ internal sealed class MainWindow : Window
         keysArea.Children.Add(BuildCandidateList()); // 候補一覧は盤面の上に重ねる
         dock.Children.Add(keysArea);
 
-        var layers = new Grid();
-        layers.Children.Add(dock);
-        layers.Children.Add(BuildResizeGrip()); // 右下の角に重ねる
-        Content = new Border
-        {
-            Background = Theme.PanelBg,
-            CornerRadius = new CornerRadius(10),
-            Child = layers,
-        };
+        _panelBorder.Background = Theme.PanelBg;
+        _panelBorder.CornerRadius = new CornerRadius(10);
+        _panelBorder.Child = dock;
+        // パネルの周りに、ほぼ透明な（見えないが触れる）帯を置く。そこを触っても何も起きない
+        var outer = new Grid { Background = GuardBrush };
+        outer.Children.Add(_panelBorder);
+        outer.Children.Add(BuildResizeGrip()); // 右下の角に重ねる（帯の上まで当たり判定を広げる）
+        Content = outer;
+    }
+
+    readonly Border _panelBorder = new();
+    static readonly Brush GuardBrush = Freeze(new SolidColorBrush(Color.FromArgb(2, 0, 0, 0)));
+    static Brush Freeze(Brush b) { b.Freeze(); return b; }
+    double _g; // 周りの帯の幅（DIP）
+
+    // 右の列のキーの高さ（段の数）。上から ⌫・隠す・空白・改行。改行を長く、隠す・空白を少し短く
+    const int Units = 5;
+    static readonly int[] RightUnits = [5, 4, 4, 7];
+
+    /// <summary>r 行 c 列のキーが占める段（開始・段数）</summary>
+    static (int start, int span) RowUnits(int r, int c)
+    {
+        if (c != Cols - 1) return (r * Units, Units);
+        int start = 0;
+        for (int i = 0; i < r; i++) start += RightUnits[i];
+        return (start, RightUnits[r]);
     }
 
     static void BuildKey(KeyDef def)
@@ -349,6 +370,7 @@ internal sealed class MainWindow : Window
             {
                 def.Hints[i].Text = hints ? kana!.Get(dirs[i])?.Label ?? "" : "";
             }
+            if (kind == KeyKind.Enter) def.Hints[3].Text = "長押しで改行"; // 下に小さく
         }
         ApplyFonts();
     }
@@ -379,11 +401,11 @@ internal sealed class MainWindow : Window
 
     const double MinPanelWidth = 220, MinPanelHeight = 170;
 
-    /// <summary>パネルの大きさを変え、キーの文字サイズを合わせる。</summary>
+    /// <summary>パネルの大きさを変え、キーの文字サイズを合わせる（width・height はパネル本体。ウィンドウは周りの帯の分だけ大きい）</summary>
     void ApplySize(double width, double height)
     {
-        Width = width;
-        Height = height;
+        Width = width + _g * 2;
+        Height = height + _g * 2;
         double cellW = (width - Pad * 2) / Cols;
         double cellH = (height - HeaderHeight - Pad) / Rows;
         _keyH = Math.Max(16, Math.Min(cellH, cellW * 0.9) - 6);
@@ -400,8 +422,8 @@ internal sealed class MainWindow : Window
     {
         _resizeId = id;
         _resizeStartScreen = ScreenDip(local);
-        _resizeStartW = Width;
-        _resizeStartH = Height;
+        _resizeStartW = Width - _g * 2;
+        _resizeStartH = Height - _g * 2;
     }
 
     void ResizeTo(int id, Point local)
@@ -409,8 +431,8 @@ internal sealed class MainWindow : Window
         if (_resizeId != id) return;
         var p = ScreenDip(local);
         var wa = Native.WorkAreaDip(new WindowInteropHelper(this).Handle);
-        double w = Math.Clamp(_resizeStartW + (p.X - _resizeStartScreen.X), MinPanelWidth, wa.Right - Left);
-        double h = Math.Clamp(_resizeStartH + (p.Y - _resizeStartScreen.Y), MinPanelHeight, wa.Bottom - Top);
+        double w = Math.Clamp(_resizeStartW + (p.X - _resizeStartScreen.X), MinPanelWidth, Math.Max(MinPanelWidth, wa.Right - (Left + _g)));
+        double h = Math.Clamp(_resizeStartH + (p.Y - _resizeStartScreen.Y), MinPanelHeight, Math.Max(MinPanelHeight, wa.Bottom - (Top + _g)));
         ApplySize(Math.Round(w), Math.Round(h));
     }
 
@@ -418,33 +440,38 @@ internal sealed class MainWindow : Window
     {
         if (_resizeId != id) return;
         _resizeId = null;
-        _s.PanelWidth = Math.Round(Width);
-        _s.PanelHeight = Math.Round(Height);
-        _s.PanelX = Math.Round(Left);
-        _s.PanelY = Math.Round(Top);
+        _s.PanelWidth = Math.Round(Width - _g * 2);
+        _s.PanelHeight = Math.Round(Height - _g * 2);
+        SavePanelPosition();
+    }
+
+    /// <summary>パネル本体の左上（周りの帯を除く）を保存する</summary>
+    void SavePanelPosition()
+    {
+        _s.PanelX = Math.Round(Left + _g);
+        _s.PanelY = Math.Round(Top + _g);
         _store.Save(_s);
     }
 
+    readonly Border _grip = new();
+    const double GripSize = 24; // パネルの角から内側の当たり判定（DIP）。大きくすると改行キーの角を押したとき大きさが変わってしまう
+
     FrameworkElement BuildResizeGrip()
     {
-        var grip = new Border
+        var grip = _grip;
+        grip.HorizontalAlignment = HorizontalAlignment.Right;
+        grip.VerticalAlignment = VerticalAlignment.Bottom;
+        grip.Background = Brushes.Transparent; // 透明でも当たり判定あり
+        grip.Cursor = Cursors.SizeNWSE;
+        grip.ToolTip = "ドラッグで大きさを変更";
+        grip.Child = new System.Windows.Shapes.Path
         {
-            Width = 30,
-            Height = 30,
+            Data = Geometry.Parse("M 22,6 L 6,22 M 22,12 L 12,22 M 22,18 L 18,22"),
+            Stroke = Theme.HintText,
+            StrokeThickness = 1.6,
             HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Bottom,
-            Background = Brushes.Transparent, // 透明でも当たり判定あり
-            Cursor = Cursors.SizeNWSE,
-            ToolTip = "ドラッグで大きさを変更",
-            Child = new System.Windows.Shapes.Path
-            {
-                Data = Geometry.Parse("M 22,6 L 6,22 M 22,12 L 12,22 M 22,18 L 18,22"),
-                Stroke = Theme.HintText,
-                StrokeThickness = 1.6,
-                HorizontalAlignment = HorizontalAlignment.Right,
-                VerticalAlignment = VerticalAlignment.Bottom,
-                Margin = new Thickness(0, 0, 2, 2),
-            },
+            Margin = new Thickness(0, 0, 2, 2), // ApplySettings で帯の幅だけ内側にずらす
         };
         Stylus.SetIsPressAndHoldEnabled(grip, false);
         grip.TouchDown += (_, e) => { e.Handled = true; e.TouchDevice.Capture(grip); BeginResize(e.TouchDevice.Id, e.GetTouchPoint(this).Position); };
@@ -459,6 +486,11 @@ internal sealed class MainWindow : Window
     void ApplySettings(FlickSettings s, bool reposition)
     {
         _s = s;
+        // 周りの帯：パネル本体を内側に置き、右下のつまみは帯の上まで広げる（角ぎりぎりを押しても掴めるように）
+        _g = s.GuardMargin;
+        _panelBorder.Margin = new Thickness(_g);
+        _grip.Width = _grip.Height = GripSize + Math.Max(_g, 12);
+        if (_grip.Child is FrameworkElement gp) gp.Margin = new Thickness(0, 0, _g + 3, _g + 3);
         Point? hint = s.PanelX is { } px && s.PanelY is { } py ? new Point(px, py) : null;
         var wa = Native.WorkAreaDip(new WindowInteropHelper(this).Handle, hint);
         double width = s.PanelWidth ?? Math.Round(wa.Width * s.PanelWidthRatio);
@@ -467,15 +499,17 @@ internal sealed class MainWindow : Window
         double height = s.PanelHeight ?? Math.Round(HeaderHeight + Pad + cellW * 0.8 * Rows);
         height = Math.Clamp(height, MinPanelHeight, wa.Height);
         ApplySize(width, height);
-        Opacity = s.Opacity;
+        _panelBorder.Opacity = s.Opacity; // ウィンドウ全体に掛けると周りの帯が透明になりすぎて触れなくなる
 
         if (reposition)
         {
-            Left = s.PanelX ?? wa.Left + (wa.Width - width) / 2;
-            Top = s.PanelY ?? wa.Bottom - height - 8;
-            // パネル全体が作業領域に収まるようにする
-            Left = Math.Max(wa.Left, Math.Min(Left, wa.Right - width));
-            Top = Math.Max(wa.Top, Math.Min(Top, wa.Bottom - height));
+            double x = s.PanelX ?? wa.Left + (wa.Width - width) / 2;
+            double y = s.PanelY ?? wa.Bottom - height - 8;
+            // パネル本体が作業領域に収まるようにする（周りの帯ははみ出してよい）
+            x = Math.Max(wa.Left, Math.Min(x, wa.Right - width));
+            y = Math.Max(wa.Top, Math.Min(y, wa.Bottom - height));
+            Left = x - _g;
+            Top = y - _g;
         }
 
         _debugText.Visibility = s.DebugOverlay ? Visibility.Visible : Visibility.Collapsed;
@@ -532,6 +566,18 @@ internal sealed class MainWindow : Window
         double cw = _keysHost.ActualWidth / Cols, ch = _keysHost.ActualHeight / Rows;
         int c = Math.Clamp((int)Math.Floor(p.X / cw), 0, Cols - 1);
         int r = Math.Clamp((int)Math.Floor(p.Y / ch), 0, Rows - 1);
+        if (c == Cols - 1)
+        {
+            // 右の列は高さがキーごとに違う
+            double unit = ch / Units;
+            for (r = 0; r < Rows - 1; r++)
+            {
+                var (s, n) = RowUnits(r, c);
+                if (p.Y < (s + n) * unit) break;
+            }
+            var (start, span) = RowUnits(r, c);
+            return (_keys[r, c], new Point(cw * (c + 0.5), unit * (start + span / 2.0)), new Size(cw, unit * span));
+        }
         return (_keys[r, c], new Point(cw * (c + 0.5), ch * (r + 0.5)), new Size(cw, ch));
     }
 
@@ -565,6 +611,20 @@ internal sealed class MainWindow : Window
         {
             // 隠すキーは指を離してから動かす（触れた瞬間に消すと、離したときのタッチが後ろのウィンドウに当たり、
             // そちらにフォーカスが移ってしまう）→ EndGesture
+        }
+        else if (def.Kind == KeyKind.Enter)
+        {
+            // 改行キー：すぐ離せば Enter（送信・確定）→ EndGesture。長押しなら Shift+Enter（送信せずに行を変える）
+            g.Timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(_s.EnterLongPressMs) };
+            g.Timer.Tick += (_, _) =>
+            {
+                g.Timer!.Stop();
+                if (!_gestures.ContainsKey(g.Id)) return;
+                g.LongPress = true;
+                def.Element.Background = Theme.Accent; // 長押しが効いたことを色で知らせる
+                InsertNewline();
+            };
+            g.Timer.Start();
         }
         else
         {
@@ -610,6 +670,10 @@ internal sealed class MainWindow : Window
                 var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
                 t.Tick += (_, _) => { t.Stop(); RunFunctionKey(KeyKind.Hide); };
                 t.Start();
+            }
+            else if (g.Key.Kind == KeyKind.Enter && !g.LongPress)
+            {
+                RunFunctionKey(KeyKind.Enter);
             }
             return;
         }
@@ -833,6 +897,27 @@ internal sealed class MainWindow : Window
         }
     }
 
+    /// <summary>
+    /// 改行キーの長押し：送信せずに行を変える（Shift+Enter。チャットやブラウザの入力欄で Enter が送信になる所でも改行できる）。
+    /// 打ちかけの読みは今の文字で確定してから。
+    /// </summary>
+    void InsertNewline()
+    {
+        Trace("newline (Shift+Enter)");
+        if (OwnConversion && !_comp.IsEmpty) Finish();
+        ForgetLast();
+        KeySender.SendShiftEnter();
+    }
+
+    /// <summary>範囲を選ぶスクリーンショット（Win+Shift+S）を起動する</summary>
+    void StartScreenSnip()
+    {
+        if (_convIndex >= 0 || !_comp.IsEmpty) Finish();
+        _lastKana = null;
+        _lastLetter = null;
+        KeySender.SendWinShiftS();
+    }
+
     /// <summary>かな面に戻ったとき、IME が OFF ならローマ字のまま入ってしまうので ON にする。</summary>
     static async Task EnsureImeOnAsync()
     {
@@ -929,6 +1014,8 @@ internal sealed class MainWindow : Window
     VoiceInput? _voiceInput;
     VoiceInput _voice => _voiceInput ??= CreateVoice();
     readonly Border _micButton = new();
+    const string SnipIcon = ""; // はさみ（切り取り）
+    readonly Border _snipButton = new();
     readonly TextBlock _voiceText = new();
 
     void BuildMicButton()
@@ -953,6 +1040,25 @@ internal sealed class MainWindow : Window
             if (_s.WindowsVoiceTyping) StartWindowsVoiceTyping();
             else _ = _voice.ToggleAsync();
         });
+
+        // マイクの隣：範囲を選ぶスクリーンショット（Win+Shift+S）
+        _snipButton.Child = new TextBlock
+        {
+            Text = SnipIcon,
+            FontFamily = IconFont,
+            FontSize = 16,
+            Foreground = Theme.KeyText,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        _snipButton.Width = 44;
+        _snipButton.Height = TitleBarHeight - 4;
+        _snipButton.CornerRadius = new CornerRadius((TitleBarHeight - 4) / 2);
+        _snipButton.Background = Brushes.Transparent;
+        _snipButton.VerticalAlignment = VerticalAlignment.Center;
+        _snipButton.Margin = new Thickness(4, 0, 0, 0);
+        _snipButton.ToolTip = "範囲を選んでスクリーンショット（Win+Shift+S）";
+        OnTap(_snipButton, StartScreenSnip);
 
         _voiceText.Foreground = Theme.HintText;
         _voiceText.FontFamily = Theme.Font;
@@ -1247,11 +1353,11 @@ internal sealed class MainWindow : Window
         var work = mi.rcWork;
         void Place()
         {
-            if (!Native.GetWindowRect(hwnd, out var r)) return;
+            if (!PanelRect(hwnd, out var r, out int g)) return;
             int w = r.Right - r.Left, h = r.Bottom - r.Top;
             int x = work.Left + (work.Right - work.Left - w) / 2;
             int y = work.Bottom - h - 8;
-            Native.SetWindowPos(hwnd, Native.HWND_TOPMOST, x, y, 0, 0, Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+            Native.SetWindowPos(hwnd, Native.HWND_TOPMOST, x - g, y - g, 0, 0, Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
         }
         Place();
         // 画面の拡大率が違うと移ったあとに大きさが変わるので、落ち着いてからもう一度真ん中に合わせる
@@ -1265,7 +1371,7 @@ internal sealed class MainWindow : Window
     public void EnsureOnScreen()
     {
         var hwnd = new WindowInteropHelper(this).Handle;
-        if (hwnd == IntPtr.Zero || !Native.GetWindowRect(hwnd, out var r)) return;
+        if (hwnd == IntPtr.Zero || !PanelRect(hwnd, out var r, out int g)) return;
         var mon = Native.MonitorFromWindow(hwnd, Native.MONITOR_DEFAULTTONEAREST);
         var mi = new Native.MONITORINFO { cbSize = System.Runtime.InteropServices.Marshal.SizeOf<Native.MONITORINFO>() };
         if (mon == IntPtr.Zero || !Native.GetMonitorInfo(mon, ref mi)) return;
@@ -1287,7 +1393,18 @@ internal sealed class MainWindow : Window
             x = Math.Max(wa.Left, Math.Min(r.Left, wa.Right - w));
             y = Math.Max(wa.Top, Math.Min(r.Top, wa.Bottom - h));
         }
-        Native.SetWindowPos(hwnd, Native.HWND_TOPMOST, x, y, 0, 0, Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+        Native.SetWindowPos(hwnd, Native.HWND_TOPMOST, x - g, y - g, 0, 0, Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+    }
+
+    /// <summary>パネル本体（周りの帯を除く）の画面上の位置（物理ピクセル）と、帯の幅（物理ピクセル）</summary>
+    bool PanelRect(IntPtr hwnd, out Native.RECT r, out int g)
+    {
+        g = 0;
+        if (!Native.GetWindowRect(hwnd, out r)) return false;
+        double scale = PresentationSource.FromVisual(this)?.CompositionTarget?.TransformToDevice.M11 ?? 1.0;
+        g = (int)Math.Round(_g * scale);
+        r.Left += g; r.Top += g; r.Right -= g; r.Bottom -= g;
+        return true;
     }
 
     /// <summary>パネルの上が指・ペンで触られた（入力欄のタッチと区別するため）</summary>
@@ -1387,9 +1504,7 @@ internal sealed class MainWindow : Window
     {
         if (_dragId != id) return;
         _dragId = null;
-        _s.PanelX = Math.Round(Left);
-        _s.PanelY = Math.Round(Top);
-        _store.Save(_s);
+        SavePanelPosition();
     }
 
     void TitleTouchDown(object? sender, TouchEventArgs e)

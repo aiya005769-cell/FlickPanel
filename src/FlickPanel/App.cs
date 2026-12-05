@@ -16,8 +16,29 @@ internal sealed class App : Application
         using var mutex = new Mutex(true, "FlickPanel.SingleInstance", out bool first);
         if (!first) return; // 二重起動しない
 
+        // タッチ・ペンを Windows の Pointer（WM_POINTER）で受け取る。
+        // 古い方式（WISP）は、画面ロックや画面設定の変化のときに WPF の内部で例外を出して落ちることがあった
+        AppContext.SetSwitch("Switch.System.Windows.Input.Stylus.EnablePointerSupport", true);
+
+        // 落ちたときは理由を crash.log に残す
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => LogCrash("unhandled", e.ExceptionObject as Exception);
+
         var app = new App { ShutdownMode = ShutdownMode.OnMainWindowClose };
+        // UI スレッドの予期しないエラーは記録して続ける（キーボードが消えるよりよい）
+        app.DispatcherUnhandledException += (_, e) => { LogCrash("ui", e.Exception); e.Handled = true; };
         app.Run();
+    }
+
+    static void LogCrash(string kind, Exception? ex)
+    {
+        try
+        {
+            var path = System.IO.Path.Combine(SettingsStore.Dir, "crash.log");
+            var fi = new System.IO.FileInfo(path);
+            if (fi.Exists && fi.Length > 256 * 1024) System.IO.File.Move(path, path + ".old", overwrite: true);
+            System.IO.File.AppendAllText(path, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} [{kind}] {ex}\n\n");
+        }
+        catch (Exception) { }
     }
 
     protected override void OnStartup(StartupEventArgs e)

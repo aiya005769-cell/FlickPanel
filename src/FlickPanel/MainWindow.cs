@@ -220,7 +220,8 @@ internal sealed class MainWindow : Window
         _titleBar.MouseMove += TitleMouseMove;
         _titleBar.MouseLeftButtonUp += TitleMouseUp;
 
-        var dock = new DockPanel { Margin = new Thickness(Pad, 0, Pad, Pad) };
+        var dock = _content;
+        dock.Margin = new Thickness(Pad, 0, Pad, Pad);
         DockPanel.SetDock(_titleBar, Dock.Top);
         dock.Children.Add(_titleBar);
         var candBar = BuildCandidateBar();
@@ -242,6 +243,7 @@ internal sealed class MainWindow : Window
     }
 
     readonly Border _panelBorder = new();
+    readonly DockPanel _content = new(); // パネルの中身（候補バー・盤面）
     static readonly Brush GuardBrush = Freeze(new SolidColorBrush(Color.FromArgb(2, 0, 0, 0)));
     static Brush Freeze(Brush b) { b.Freeze(); return b; }
     double _g; // 周りの帯の幅（DIP）
@@ -417,23 +419,65 @@ internal sealed class MainWindow : Window
     int? _resizeId;
     Point _resizeStartScreen;
     double _resizeStartW, _resizeStartH;
+    ScaleTransform? _resizeScale;
 
     void BeginResize(int id, Point local)
     {
+        if (_resizeId != null) return; // 2 本目の指は無視
         _resizeId = id;
         _resizeStartScreen = ScreenDip(local);
         _resizeStartW = Width - _g * 2;
         _resizeStartH = Height - _g * 2;
+        // ドラッグ中はキーを並べ直さず、今の中身を拡大・縮小して見せる（100 個近い文字の測り直しが重い）。
+        // 離したときに一度だけ本当の大きさで並べ直す
+        _content.Width = _content.ActualWidth;
+        _content.Height = _content.ActualHeight;
+        _content.HorizontalAlignment = HorizontalAlignment.Left;
+        _content.VerticalAlignment = VerticalAlignment.Top;
+        _content.RenderTransform = _resizeScale = new ScaleTransform(1, 1);
+        // ウィンドウの大きさを変えるのも重い（1 回 10ms 前後）ので、最初に届く範囲いっぱいまで広げておき、
+        // ドラッグ中は中のパネルの大きさだけを変える
+        _panelBorder.Width = _resizeStartW;
+        _panelBorder.Height = _resizeStartH;
+        _panelBorder.HorizontalAlignment = HorizontalAlignment.Left;
+        _panelBorder.VerticalAlignment = VerticalAlignment.Top;
+        _grip.HorizontalAlignment = HorizontalAlignment.Left;
+        _grip.VerticalAlignment = VerticalAlignment.Top;
+        PlaceGrip(_resizeStartW, _resizeStartH);
+        // 広げるのは今の画面の右下まで（物理ピクセルで計算する。ほかの画面にはみ出すと、拡大率の違う画面では
+        // Windows がウィンドウを動かしてしまう）
+        _resizeMaxW = _resizeStartW; _resizeMaxH = _resizeStartH;
+        var hwnd = new WindowInteropHelper(this).Handle;
+        var mi = new Native.MONITORINFO { cbSize = System.Runtime.InteropServices.Marshal.SizeOf<Native.MONITORINFO>() };
+        if (Native.GetWindowRect(hwnd, out var rc)
+            && Native.GetMonitorInfo(Native.MonitorFromWindow(hwnd, 2 /* NEAREST */), ref mi))
+        {
+            double scale = PresentationSource.FromVisual(this)?.CompositionTarget?.TransformToDevice.M11 ?? 1.0;
+            int right = Math.Max(rc.Right, mi.rcWork.Right), bottom = Math.Max(rc.Bottom, mi.rcWork.Bottom);
+            Native.SetWindowPos(hwnd, IntPtr.Zero, 0, 0, right - rc.Left, bottom - rc.Top,
+                Native.SWP_NOMOVE | Native.SWP_NOZORDER | Native.SWP_NOACTIVATE);
+            _resizeMaxW = Math.Max(_resizeStartW, (right - rc.Left) / scale - _g * 2);
+            _resizeMaxH = Math.Max(_resizeStartH, (bottom - rc.Top) / scale - _g * 2);
+        }
+        _dragSize = new Size(_resizeStartW, _resizeStartH);
+        if (Perf) _perfClock.Restart();
     }
+
+    Size _dragSize;
+    double _resizeMaxW, _resizeMaxH;
+
+    /// <summary>ドラッグ中、つまみをパネルの右下の角に置く（ウィンドウの角ではなく）</summary>
+    void PlaceGrip(double w, double h) =>
+        _grip.Margin = new Thickness(w + _g * 2 - _grip.Width, h + _g * 2 - _grip.Height, 0, 0);
 
     void ResizeTo(int id, Point local)
     {
         if (_resizeId != id) return;
         var p = ScreenDip(local);
-        var wa = Native.WorkAreaDip(new WindowInteropHelper(this).Handle);
-        double w = Math.Clamp(_resizeStartW + (p.X - _resizeStartScreen.X), MinPanelWidth, Math.Max(MinPanelWidth, wa.Right - (Left + _g)));
-        double h = Math.Clamp(_resizeStartH + (p.Y - _resizeStartScreen.Y), MinPanelHeight, Math.Max(MinPanelHeight, wa.Bottom - (Top + _g)));
+        double w = Math.Clamp(_resizeStartW + (p.X - _resizeStartScreen.X), MinPanelWidth, Math.Max(MinPanelWidth, _resizeMaxW));
+        double h = Math.Clamp(_resizeStartH + (p.Y - _resizeStartScreen.Y), MinPanelHeight, Math.Max(MinPanelHeight, _resizeMaxH));
         _pendingSize = new Size(Math.Round(w), Math.Round(h));
+        _perfMoves++;
         RequestFrame();
     }
 
@@ -458,15 +502,66 @@ internal sealed class MainWindow : Window
 
     void FlushPending()
     {
-        if (_pendingSize is { } s) { _pendingSize = null; ApplySize(s.Width, s.Height); }
+        if (_pendingSize is { } s)
+        {
+            _pendingSize = null;
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            if (_resizeScale is { } sc)
+            {
+                _dragSize = s;
+                _panelBorder.Width = s.Width;
+                _panelBorder.Height = s.Height;
+                PlaceGrip(s.Width, s.Height);
+                if (Perf) _perfWinMs += sw.Elapsed.TotalMilliseconds;
+                sc.ScaleX = (s.Width - Pad * 2) / Math.Max(1, _resizeStartW - Pad * 2);
+                sc.ScaleY = (s.Height - Pad) / Math.Max(1, _resizeStartH - Pad);
+            }
+            else ApplySize(s.Width, s.Height);
+            if (Perf) { UpdateLayout(); _perfApplyMs += sw.Elapsed.TotalMilliseconds; _perfApplies++; _perfMaxApply = Math.Max(_perfMaxApply, sw.Elapsed.TotalMilliseconds); }
+        }
         if (_pendingPos is { } p) { _pendingPos = null; Left = p.X; Top = p.Y; }
+    }
+
+    // 調査用：環境変数 FLICKPANEL_PERF=1 のとき、サイズ変更の速さを perf.log に記録する
+    static readonly bool Perf = Environment.GetEnvironmentVariable("FLICKPANEL_PERF") == "1";
+    int _perfMoves, _perfApplies; double _perfApplyMs, _perfMaxApply, _perfWinMs;
+    System.Diagnostics.Stopwatch _perfClock = new();
+
+    void PerfReport()
+    {
+        if (!Perf) return;
+        double total = _perfClock.Elapsed.TotalMilliseconds;
+        try
+        {
+            File.AppendAllText(Path.Combine(SettingsStore.Dir, "perf.log"), string.Format(CultureInfo.InvariantCulture,
+                "{0:HH:mm:ss} guard={1} pointer={2} moves={3} applied={4} in {5:0}ms ({6:0.0} fps) apply avg={7:0.0}ms max={8:0.0}ms size={9}x{10} win avg={11:0.0}ms\n",
+                DateTime.Now, _g, AppContext.TryGetSwitch("Switch.System.Windows.Input.Stylus.EnablePointerSupport", out var ps) && ps,
+                _perfMoves, _perfApplies, total, _perfApplies * 1000 / Math.Max(1, total),
+                _perfApplyMs / Math.Max(1, _perfApplies), _perfMaxApply, Width, Height, _perfWinMs / Math.Max(1, _perfApplies)));
+        }
+        catch (IOException) { }
+        _perfMoves = _perfApplies = 0; _perfApplyMs = _perfMaxApply = _perfWinMs = 0;
     }
 
     void EndResize(int id)
     {
         if (_resizeId != id) return;
         FlushPending();
+        PerfReport();
         _resizeId = null;
+        // 拡大・縮小の見せかけをやめて、本当の大きさで並べ直す
+        _resizeScale = null;
+        _content.RenderTransform = Transform.Identity;
+        _content.Width = _content.Height = double.NaN;
+        _content.HorizontalAlignment = HorizontalAlignment.Stretch;
+        _content.VerticalAlignment = VerticalAlignment.Stretch;
+        _panelBorder.Width = _panelBorder.Height = double.NaN;
+        _panelBorder.HorizontalAlignment = HorizontalAlignment.Stretch;
+        _panelBorder.VerticalAlignment = VerticalAlignment.Stretch;
+        _grip.HorizontalAlignment = HorizontalAlignment.Right;
+        _grip.VerticalAlignment = VerticalAlignment.Bottom;
+        _grip.Margin = new Thickness(0);
+        ApplySize(_dragSize.Width, _dragSize.Height);
         _s.PanelWidth = Math.Round(Width - _g * 2);
         _s.PanelHeight = Math.Round(Height - _g * 2);
         SavePanelPosition();
@@ -507,6 +602,9 @@ internal sealed class MainWindow : Window
         grip.MouseLeftButtonDown += (_, e) => { if (e.StylusDevice != null) return; e.Handled = true; grip.CaptureMouse(); BeginResize(MouseId, e.GetPosition(this)); };
         grip.MouseMove += (_, e) => { if (e.StylusDevice != null) return; ResizeTo(MouseId, e.GetPosition(this)); };
         grip.MouseLeftButtonUp += (_, e) => { if (e.StylusDevice != null) return; e.Handled = true; EndResize(MouseId); grip.ReleaseMouseCapture(); };
+        // 指が画面の外に出た・ほかの何かに奪われた、でも途中の見せかけのまま残らないように
+        grip.LostTouchCapture += (_, e) => EndResize(e.TouchDevice.Id);
+        grip.LostMouseCapture += (_, _) => EndResize(MouseId);
         return grip;
     }
 

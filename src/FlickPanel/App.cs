@@ -18,7 +18,8 @@ internal sealed class App : Application
 
         // タッチ・ペンを Windows の Pointer（WM_POINTER）で受け取る。
         // 古い方式（WISP）は、画面ロックや画面設定の変化のときに WPF の内部で例外を出して落ちることがあった
-        AppContext.SetSwitch("Switch.System.Windows.Input.Stylus.EnablePointerSupport", true);
+        AppContext.SetSwitch("Switch.System.Windows.Input.Stylus.EnablePointerSupport",
+            Environment.GetEnvironmentVariable("FLICKPANEL_WISP") != "1"); // 1 は比較の調査用
 
         // 落ちたときは理由を crash.log に残す
         AppDomain.CurrentDomain.UnhandledException += (_, e) => LogCrash("unhandled", e.ExceptionObject as Exception);

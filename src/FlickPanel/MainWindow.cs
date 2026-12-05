@@ -211,7 +211,20 @@ internal sealed class MainWindow : Window
         left.Children.Add(_voiceText);
         left.Children.Add(_debugText);
         titleGrid.Children.Add(left);
-        titleGrid.Children.Add(_closeButton);
+        // 右上：コピー・貼り付け・終了
+        var right = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        right.Children.Add(IconButton(CopyIcon, "コピー（Ctrl+C）", () => { FinishForShortcut(); KeySender.SendCopy(); }));
+        right.Children.Add(IconButton(PasteIcon, "貼り付け（Ctrl+V）", () => { FinishForShortcut(); KeySender.SendPaste(); }));
+        right.Children.Add(_closeButton);
+        titleGrid.Children.Add(right);
+        // 細いパネルでは真ん中の「━━━」がボタンと重なるので消す（帯のどこを持っても動かせるのは同じ）
+        void FitHandle()
+        {
+            double side = Math.Max(left.ActualWidth, right.ActualWidth);
+            grip.Visibility = titleGrid.ActualWidth / 2 - side >= 30 ? Visibility.Visible : Visibility.Hidden;
+        }
+        titleGrid.SizeChanged += (_, _) => FitHandle();
+        left.SizeChanged += (_, _) => FitHandle(); // 聞き取り中の文で左側が伸びたとき
         _titleBar.Child = titleGrid;
         _titleBar.TouchDown += TitleTouchDown;
         _titleBar.TouchMove += TitleTouchMove;
@@ -1050,10 +1063,44 @@ internal sealed class MainWindow : Window
     /// <summary>範囲を選ぶスクリーンショット（Win+Shift+S）を起動する</summary>
     void StartScreenSnip()
     {
+        FinishForShortcut();
+        KeySender.SendWinShiftS();
+    }
+
+    /// <summary>ショートカットを送る前に、入力中の読みを確定して、続きの入力（濁点など）の対象から外す</summary>
+    void FinishForShortcut()
+    {
         if (_convIndex >= 0 || !_comp.IsEmpty) Finish();
         _lastKana = null;
         _lastLetter = null;
-        KeySender.SendWinShiftS();
+    }
+
+    const string CopyIcon = "", PasteIcon = "";
+
+    /// <summary>上の帯に置く丸いアイコンのボタン（マイク・はさみと同じ見た目）</summary>
+    Border IconButton(string icon, string tip, Action tap)
+    {
+        var b = new Border
+        {
+            Child = new TextBlock
+            {
+                Text = icon,
+                FontFamily = IconFont,
+                FontSize = 16,
+                Foreground = Theme.KeyText,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+            },
+            Width = 44,
+            Height = TitleBarHeight - 4,
+            CornerRadius = new CornerRadius((TitleBarHeight - 4) / 2),
+            Background = Brushes.Transparent,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 4, 0),
+            ToolTip = tip,
+        };
+        OnTap(b, tap);
+        return b;
     }
 
     /// <summary>かな面に戻ったとき、IME が OFF ならローマ字のまま入ってしまうので ON にする。</summary>

@@ -107,6 +107,25 @@ internal static class KeySender
         ]);
     }
 
+    /// <summary>Ctrl+C（コピー）を押す。</summary>
+    public static void SendCopy() => SendCtrl(0x43);
+
+    /// <summary>Ctrl+V（貼り付け）を押す。</summary>
+    public static void SendPaste() => SendCtrl(0x56);
+
+    static void SendCtrl(ushort vk)
+    {
+        const ushort VK_LCONTROL = 0xA2;
+        ushort ctrl = (ushort)MapVirtualKey(VK_LCONTROL, 0), key = (ushort)MapVirtualKey(vk, 0);
+        Dispatch(
+        [
+            Key(VK_LCONTROL, ctrl, 0),
+            Key(vk, key, 0),
+            Key(vk, key, KEYEVENTF_KEYUP),
+            Key(VK_LCONTROL, ctrl, KEYEVENTF_KEYUP),
+        ]);
+    }
+
     static INPUT Key(ushort vk, ushort scan, uint flags) => new()
     {
         type = INPUT_KEYBOARD,

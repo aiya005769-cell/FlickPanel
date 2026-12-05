@@ -243,7 +243,18 @@ internal sealed class MainWindow : Window
     }
 
     readonly Border _panelBorder = new();
-    readonly DockPanel _content = new(); // パネルの中身（候補バー・盤面）
+    readonly ContentPanel _content = new(); // パネルの中身（候補バー・盤面）
+
+    /// <summary>
+    /// パネルの中身。大きさ変更のドラッグ中は、元の大きさのまま縮めて見せるので、
+    /// WPF が「枠より大きい」として枠の大きさで切り取る（縮める前に切られて、縮小中に端が欠けて見える）のを止める
+    /// </summary>
+    sealed class ContentPanel : DockPanel
+    {
+        public bool NoLayoutClip;
+        protected override Geometry? GetLayoutClip(Size layoutSlotSize) =>
+            NoLayoutClip ? null : base.GetLayoutClip(layoutSlotSize);
+    }
     static readonly Brush GuardBrush = Freeze(new SolidColorBrush(Color.FromArgb(2, 0, 0, 0)));
     static Brush Freeze(Brush b) { b.Freeze(); return b; }
     double _g; // 周りの帯の幅（DIP）
@@ -435,6 +446,7 @@ internal sealed class MainWindow : Window
         _content.HorizontalAlignment = HorizontalAlignment.Left;
         _content.VerticalAlignment = VerticalAlignment.Top;
         _content.RenderTransform = _resizeScale = new ScaleTransform(1, 1);
+        _content.NoLayoutClip = true;
         // ウィンドウの大きさを変えるのも重い（1 回 10ms 前後）ので、最初に届く範囲いっぱいまで広げておき、
         // ドラッグ中は中のパネルの大きさだけを変える
         _panelBorder.Width = _resizeStartW;
@@ -552,6 +564,7 @@ internal sealed class MainWindow : Window
         // 拡大・縮小の見せかけをやめて、本当の大きさで並べ直す
         _resizeScale = null;
         _content.RenderTransform = Transform.Identity;
+        _content.NoLayoutClip = false;
         _content.Width = _content.Height = double.NaN;
         _content.HorizontalAlignment = HorizontalAlignment.Stretch;
         _content.VerticalAlignment = VerticalAlignment.Stretch;

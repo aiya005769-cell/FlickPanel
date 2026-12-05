@@ -13,7 +13,7 @@ internal sealed class App : Application
     [STAThread]
     static void Main()
     {
-        using var mutex = new Mutex(true, "FlickPanel.SingleInstance", out bool first);
+        using var mutex = new Mutex(true, "FlickPanel.SingleInstance" + Suffix, out bool first);
         if (!first && !TakeOverFromRunning(mutex)) return; // もう動いている → そちらにパネルを出してもらって終わり
 
         // タッチ・ペンを Windows の Pointer（WM_POINTER）で受け取る。
@@ -30,7 +30,9 @@ internal sealed class App : Application
         app.Run();
     }
 
-    const string ShowRequestName = "FlickPanel.ShowRequest", ShowAckName = "FlickPanel.ShowAck";
+    // 調査用：FLICKPANEL_INSTANCE を付けると、普段の FlickPanel を止めずに別の 1 つとして動かせる
+    static readonly string Suffix = Environment.GetEnvironmentVariable("FLICKPANEL_INSTANCE") is { Length: > 0 } s ? "." + s : "";
+    static readonly string ShowRequestName = "FlickPanel.ShowRequest" + Suffix, ShowAckName = "FlickPanel.ShowAck" + Suffix;
 
     /// <summary>
     /// 2 回目に起動されたとき：動いている FlickPanel にパネルを出すよう頼む（exe を開いたのに何も出ない、をなくす）。

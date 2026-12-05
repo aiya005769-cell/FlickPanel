@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/FlickPanel.Core/FlickPanel.Core.csproj" />
+    <Project Path="src/FlickPanel/FlickPanel.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/FlickPanel.Tests/FlickPanel.Tests.csproj" />
+  </Folder>
+</Solution>

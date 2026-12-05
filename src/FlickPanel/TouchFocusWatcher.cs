@@ -1,0 +1,206 @@
+﻿using System.Runtime.InteropServices;
+using System.Windows.Automation;
+using System.Windows.Interop;
+using System.Windows.Threading;
+
+namespace FlickPanel;
+
+/// <summary>
+/// Windows のタッチキーボードと同じように、パネルを自動で出し入れする。
+/// ・入力欄（検索バー・メモ帳の本文など）を指・ペンでタッチした → 出す（マウス・タッチパッドでは出さない）
+/// ・入力欄以外にフォーカスが移った（検索を実行した・ボタンを押した・別のアプリに移った）→ 隠す
+/// </summary>
+/// <remarks>
+/// タッチの検出は 2 通り：
+/// ・Raw Input（タッチスクリーン／ペンの HID デバイス）… 本物の指の操作はこちらで必ず拾える
+/// ・低レベルマウスフックで見える「タッチから作られたマウス操作」（<see cref="Touched"/> を外から呼ぶ）
+/// フォーカスの移動は UI Automation のフォーカス変更イベントで知る。
+/// </remarks>
+internal sealed class TouchFocusWatcher : IDisposable
+{
+    const int WM_INPUT = 0x00FF;
+    const uint RIDEV_INPUTSINK = 0x00000100;
+    static readonly TimeSpan TouchValid = TimeSpan.FromMilliseconds(1500); // タッチから何秒以内のフォーカス移動で出すか
+    static readonly TimeSpan PanelGrace = TimeSpan.FromMilliseconds(600);  // パネル自身へのタッチは数えない
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct RAWINPUTDEVICE { public ushort UsagePage, Usage; public uint Flags; public IntPtr Target; }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    static extern bool RegisterRawInputDevices(RAWINPUTDEVICE[] devices, uint count, uint size);
+
+    readonly HwndSource _sink;
+    readonly DispatcherTimer _touchQuiet;  // 指を離して少し経ったら調べる
+    readonly DispatcherTimer _focusQuiet;  // フォーカスが落ち着いたら調べる
+    readonly Func<bool> _enabled;
+    readonly Action<Native.POINT?> _show; // 引数：タッチした入力欄の中心（物理ピクセル）
+    readonly Action _hide;
+    readonly int _ownPid = Environment.ProcessId;
+    readonly AutomationFocusChangedEventHandler _focusHandler;
+    DateTime _lastTouch = DateTime.MinValue, _lastPanelTouch = DateTime.MinValue;
+    bool _checking, _again;
+
+    public TouchFocusWatcher(Func<bool> enabled, Action<Native.POINT?> show, Action hide)
+    {
+        _enabled = enabled;
+        _show = show;
+        _hide = hide;
+        _touchQuiet = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+        _touchQuiet.Tick += (_, _) => { _touchQuiet.Stop(); Evaluate(); };
+        _focusQuiet = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
+        _focusQuiet.Tick += (_, _) => { _focusQuiet.Stop(); Evaluate(); };
+
+        // Raw Input を受けるための見えないウィンドウ（メッセージ専用）
+        _sink = new HwndSource(new HwndSourceParameters("FlickPanel.TouchSink")
+        {
+            ParentWindow = new IntPtr(-3), // HWND_MESSAGE
+            WindowStyle = 0,
+        });
+        _sink.AddHook(WndProc);
+        var devices = new[]
+        {
+            // 0x0D = デジタイザー。0x04 = タッチスクリーン、0x02 = ペン（0x05 のタッチパッドは対象外）
+            new RAWINPUTDEVICE { UsagePage = 0x0D, Usage = 0x04, Flags = RIDEV_INPUTSINK, Target = _sink.Handle },
+            new RAWINPUTDEVICE { UsagePage = 0x0D, Usage = 0x02, Flags = RIDEV_INPUTSINK, Target = _sink.Handle },
+        };
+        RegisterRawInputDevices(devices, (uint)devices.Length, (uint)Marshal.SizeOf<RAWINPUTDEVICE>());
+
+        // フォーカスの移動（UI Automation のイベントは別スレッドで登録する決まり）
+        var dispatcher = _touchQuiet.Dispatcher;
+        _focusHandler = (_, _) => dispatcher.BeginInvoke(() =>
+        {
+            if (!_enabled()) return;
+            _focusQuiet.Stop();
+            _focusQuiet.Start();
+        });
+        Task.Run(() =>
+        {
+            try { Automation.AddAutomationFocusChangedEventHandler(_focusHandler); }
+            catch (Exception) { } // UI Automation が使えない環境：タッチでの表示だけ動く
+        });
+    }
+
+    IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (msg == WM_INPUT) TouchedFrom("raw");
+        return IntPtr.Zero;
+    }
+
+    /// <summary>画面のどこかがタッチされた（UI スレッドで呼ぶ）</summary>
+    public void Touched() => TouchedFrom("hook");
+
+    void TouchedFrom(string source)
+    {
+        if (!_enabled()) return;
+        var now = DateTime.UtcNow;
+        if (now - _lastTouch > TimeSpan.FromSeconds(1)) Log($"touch ({source})"); // 1 回のタッチで何十回も来るので最初だけ
+        _lastTouch = now;
+        _touchQuiet.Stop();
+        _touchQuiet.Start();
+    }
+
+    /// <summary>パネル自身がタッチされた（キーを打った・隠すキーを押した）。入力欄のタッチとは数えない。</summary>
+    public void PanelTouched() => _lastPanelTouch = DateTime.UtcNow;
+
+    /// <summary>
+    /// タッチ・フォーカスの判定の記録（%APPDATA%\FlickPanel\touch.log）。パネルが出ない／隠れるときの調査用。
+    /// 記録するのは欄の種類だけで、入力した文字は記録しない。大きくなったら古いものを捨てる。
+    /// </summary>
+    static void Log(string what)
+    {
+        try
+        {
+            var path = System.IO.Path.Combine(SettingsStore.Dir, "touch.log");
+            var fi = new System.IO.FileInfo(path);
+            if (fi.Exists && fi.Length > 256 * 1024)
+                System.IO.File.Move(path, path + ".old", overwrite: true);
+            System.IO.File.AppendAllText(path, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} {what}\n");
+        }
+        catch (Exception) { }
+    }
+
+    void Evaluate()
+    {
+        if (!_enabled()) return;
+        if (_checking) { _again = true; return; }
+        _checking = true;
+        var dispatcher = _touchQuiet.Dispatcher;
+        // UI Automation は他のプロセスに問い合わせるので、UI スレッドを止めないよう別スレッドで
+        Task.Run(() =>
+        {
+            bool? text = null; // null = わからない（何もしない）
+            Native.POINT? at = null;
+            string info = "focus=null";
+            try
+            {
+                var e = AutomationElement.FocusedElement;
+                if (e != null)
+                {
+                    string proc;
+                    try { proc = System.Diagnostics.Process.GetProcessById(e.Current.ProcessId).ProcessName; } catch (Exception) { proc = e.Current.ProcessId.ToString(); }
+                    info = $"focus={e.Current.ControlType.ProgrammaticName.Replace("ControlType.", "")} class={e.Current.ClassName} proc={proc}";
+                }
+                if (e != null && e.Current.ProcessId != _ownPid)
+                {
+                    text = IsTextInput(e);
+                    var b = e.Current.BoundingRectangle;
+                    if (text == true && !b.IsEmpty && b.Width > 0)
+                        at = new Native.POINT { X = (int)(b.Left + b.Width / 2), Y = (int)(b.Top + b.Height / 2) };
+                }
+            }
+            catch (Exception ex) { info += " error=" + ex.GetType().Name; } // 要素が消えた・応答がないなど
+            dispatcher.BeginInvoke(() =>
+            {
+                _checking = false;
+                Apply(text, at, info);
+                if (_again) { _again = false; Evaluate(); }
+            });
+        });
+    }
+
+    void Apply(bool? text, Native.POINT? at, string info)
+    {
+        var now = DateTime.UtcNow;
+        bool touchedPanel = now - _lastPanelTouch < PanelGrace;
+        bool recentTouch = now - _lastTouch < TouchValid;
+        string action;
+        if (text == true)
+        {
+            // 入力欄：直前に（パネル以外を）指でタッチしていたら出す
+            if (recentTouch && !touchedPanel) { _show(at); action = "show"; }
+            else action = touchedPanel ? "keep (panel touched)" : "keep (no recent touch)";
+        }
+        else if (text == false) { _hide(); action = "hide"; }
+        else action = "unknown";
+        if (!touchedPanel) Log($"{info} text={text?.ToString() ?? "?"} -> {action}"); // パネルのキーを打つたびの記録は省く
+    }
+
+    /// <summary>文字を入力できる欄か。読み取り専用の欄・ボタン・Web ページ本体などは除く。</summary>
+    internal static bool IsTextInput(AutomationElement e)
+    {
+        var c = e.Current;
+        if (!c.IsEnabled) return false;
+        bool? readOnly = e.TryGetCurrentPattern(ValuePattern.Pattern, out var vp)
+            ? ((ValuePattern)vp).Current.IsReadOnly
+            : null;
+        if (c.ControlType == ControlType.Edit) return readOnly != true;
+        if (c.ControlType == ControlType.Document)
+        {
+            if (readOnly is { } ro) return !ro;
+            // ValuePattern のない文書：メモ帳・ワードパッド・Word などの編集画面だけ
+            var cls = c.ClassName ?? "";
+            return cls.StartsWith("RichEdit", StringComparison.OrdinalIgnoreCase)
+                || cls.Contains("RICHEDIT", StringComparison.OrdinalIgnoreCase)
+                || cls == "_WwG" || cls == "Scintilla";
+        }
+        return readOnly == false; // 編集できるコンボボックスなど
+    }
+
+    public void Dispose()
+    {
+        _touchQuiet.Stop();
+        _focusQuiet.Stop();
+        try { Automation.RemoveAutomationFocusChangedEventHandler(_focusHandler); } catch (Exception) { }
+        _sink.Dispose();
+    }
+}

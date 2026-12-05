@@ -1,0 +1,8 @@
+﻿<Project>
+  <!-- フォルダのパスが長いと、ビルド中のファイルが Windows のパス長上限（260 文字）を超えて
+       exe が作れなくなる。その場合だけ中間ファイルを %LOCALAPPDATA%\FlickPanelBuild に置く -->
+  <PropertyGroup Condition="$(MSBuildThisFileDirectory.Length) &gt; 100">
+    <UseArtifactsOutput>true</UseArtifactsOutput>
+    <ArtifactsPath>$(LOCALAPPDATA)\FlickPanelBuild</ArtifactsPath>
+  </PropertyGroup>
+</Project>

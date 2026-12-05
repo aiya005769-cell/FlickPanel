@@ -1,0 +1,13 @@
+# ビルドの出力（作り直せるもの・大きいもの）
+bin/
+obj/
+publish/
+dist/FlickPanel.exe
+dist/FlickPanel/FlickPanel.exe
+dist/*.zip
+*.pdb
+
+# エディター
+.vs/
+.vscode/
+*.user

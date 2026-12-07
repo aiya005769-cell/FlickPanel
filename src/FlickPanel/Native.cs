@@ -109,6 +109,9 @@ internal static class Native
     public static extern bool GetCursorPos(out POINT pt);
 
     [DllImport("user32.dll")]
+    public static extern IntPtr GetMessageExtraInfo();
+
+    [DllImport("user32.dll")]
     public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
 
     [DllImport("user32.dll")]

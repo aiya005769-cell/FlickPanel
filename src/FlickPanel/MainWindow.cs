@@ -187,7 +187,7 @@ internal sealed class MainWindow : Window
         _closeButton.HorizontalAlignment = HorizontalAlignment.Right;
         _closeButton.VerticalAlignment = VerticalAlignment.Center;
         _closeButton.ToolTip = "FlickPanel を終了";
-        _closeButton.MouseLeftButtonUp += (_, e) => { if (e.StylusDevice == null) Close(); };
+        _closeButton.MouseLeftButtonUp += (_, e) => { if (!FromTouch(e)) Close(); };
         _closeButton.TouchUp += (_, e) => { e.Handled = true; Close(); };
         _closeButton.TouchDown += (_, e) => e.Handled = true;
         _closeButton.MouseLeftButtonDown += (_, e) => e.Handled = true;
@@ -645,9 +645,9 @@ internal sealed class MainWindow : Window
         grip.TouchDown += (_, e) => { e.Handled = true; e.TouchDevice.Capture(grip); BeginResize(e.TouchDevice.Id, e.GetTouchPoint(this).Position); };
         grip.TouchMove += (_, e) => { e.Handled = true; ResizeTo(e.TouchDevice.Id, e.GetTouchPoint(this).Position); };
         grip.TouchUp += (_, e) => { e.Handled = true; EndResize(e.TouchDevice.Id); grip.ReleaseTouchCapture(e.TouchDevice); };
-        grip.MouseLeftButtonDown += (_, e) => { if (e.StylusDevice != null) return; e.Handled = true; grip.CaptureMouse(); BeginResize(MouseId, e.GetPosition(this)); };
-        grip.MouseMove += (_, e) => { if (e.StylusDevice != null) return; ResizeTo(MouseId, e.GetPosition(this)); };
-        grip.MouseLeftButtonUp += (_, e) => { if (e.StylusDevice != null) return; e.Handled = true; EndResize(MouseId); grip.ReleaseMouseCapture(); };
+        grip.MouseLeftButtonDown += (_, e) => { if (FromTouch(e)) return; e.Handled = true; grip.CaptureMouse(); BeginResize(MouseId, e.GetPosition(this)); };
+        grip.MouseMove += (_, e) => { if (FromTouch(e)) return; ResizeTo(MouseId, e.GetPosition(this)); };
+        grip.MouseLeftButtonUp += (_, e) => { if (FromTouch(e)) return; e.Handled = true; EndResize(MouseId); grip.ReleaseMouseCapture(); };
         // 指が画面の外に出た・ほかの何かに奪われた、でも途中の見せかけのまま残らないように
         grip.LostTouchCapture += (_, e) => EndResize(e.TouchDevice.Id);
         grip.LostMouseCapture += (_, _) => EndResize(MouseId);
@@ -712,7 +712,7 @@ internal sealed class MainWindow : Window
 
     void KeysMouseDown(object? sender, MouseButtonEventArgs e)
     {
-        if (e.StylusDevice != null) return; // タッチから昇格したマウスは無視
+        if (FromTouch(e)) return; // タッチから昇格したマウスは無視
         e.Handled = true;
         _keysHost.CaptureMouse();
         BeginGesture(MouseId, e.GetPosition(_keysHost));
@@ -720,13 +720,13 @@ internal sealed class MainWindow : Window
 
     void KeysMouseMove(object? sender, MouseEventArgs e)
     {
-        if (e.StylusDevice != null) return;
+        if (FromTouch(e)) return;
         MoveGesture(MouseId, e.GetPosition(_keysHost));
     }
 
     void KeysMouseUp(object? sender, MouseButtonEventArgs e)
     {
-        if (e.StylusDevice != null) return;
+        if (FromTouch(e)) return;
         e.Handled = true;
         EndGesture(MouseId, e.GetPosition(_keysHost));
         _keysHost.ReleaseMouseCapture();
@@ -1347,9 +1347,9 @@ internal sealed class MainWindow : Window
         _candListScroll.TouchDown += (_, e) => { e.Handled = true; e.TouchDevice.Capture(_candListScroll); ListDown(e.GetTouchPoint(_candListScroll).Position); };
         _candListScroll.TouchMove += (_, e) => { e.Handled = true; ListMove(e.GetTouchPoint(_candListScroll).Position); };
         _candListScroll.TouchUp += (_, e) => { e.Handled = true; _candListScroll.ReleaseTouchCapture(e.TouchDevice); ListUp(e.GetTouchPoint(_candListScroll).Position); };
-        _candListScroll.MouseLeftButtonDown += (_, e) => { if (e.StylusDevice != null) return; e.Handled = true; _candListScroll.CaptureMouse(); ListDown(e.GetPosition(_candListScroll)); };
-        _candListScroll.MouseMove += (_, e) => { if (e.StylusDevice != null) return; ListMove(e.GetPosition(_candListScroll)); };
-        _candListScroll.MouseLeftButtonUp += (_, e) => { if (e.StylusDevice != null) return; e.Handled = true; _candListScroll.ReleaseMouseCapture(); ListUp(e.GetPosition(_candListScroll)); };
+        _candListScroll.MouseLeftButtonDown += (_, e) => { if (FromTouch(e)) return; e.Handled = true; _candListScroll.CaptureMouse(); ListDown(e.GetPosition(_candListScroll)); };
+        _candListScroll.MouseMove += (_, e) => { if (FromTouch(e)) return; ListMove(e.GetPosition(_candListScroll)); };
+        _candListScroll.MouseLeftButtonUp += (_, e) => { if (FromTouch(e)) return; e.Handled = true; _candListScroll.ReleaseMouseCapture(); ListUp(e.GetPosition(_candListScroll)); };
         return _candListScroll;
     }
 
@@ -1438,13 +1438,25 @@ internal sealed class MainWindow : Window
         _candListScroll.ScrollToVerticalOffset(0);
     }
 
+    /// <summary>
+    /// このマウス操作は、指・ペンの操作から Windows が作ったものか（指の操作は Touch イベントで別に処理するので、
+    /// これを無視しないと 1 回のタップで 2 回入力される）。
+    /// WPF の印（StylusDevice）が付かないことがあるので、Windows がマウスのメッセージに付ける印（0xFF5157xx）も見る
+    /// </summary>
+    static bool FromTouch(MouseEventArgs e)
+    {
+        if (e.StylusDevice != null) return true;
+        long info = Native.GetMessageExtraInfo().ToInt64();
+        return (info & 0xFFFFFF00) == 0xFF515700;
+    }
+
     /// <summary>タップ（指・マウス）で動く要素にする。押した瞬間に入力先のフォーカスは動かない。</summary>
     static void OnTap(UIElement e, Action action)
     {
         e.TouchDown += (_, a) => { a.Handled = true; };
         e.TouchUp += (_, a) => { a.Handled = true; action(); };
-        e.MouseLeftButtonDown += (_, a) => { if (a.StylusDevice == null) a.Handled = true; };
-        e.MouseLeftButtonUp += (_, a) => { if (a.StylusDevice == null) { a.Handled = true; action(); } };
+        e.MouseLeftButtonDown += (_, a) => { if (!FromTouch(a)) a.Handled = true; };
+        e.MouseLeftButtonUp += (_, a) => { if (!FromTouch(a)) { a.Handled = true; action(); } };
     }
 
     /// <summary>今の読みから候補を作り直す（入力のたびに呼ぶ。古い結果は捨てる）</summary>
@@ -1735,20 +1747,20 @@ internal sealed class MainWindow : Window
 
     void TitleMouseDown(object? sender, MouseButtonEventArgs e)
     {
-        if (e.StylusDevice != null) return;
+        if (FromTouch(e)) return;
         _titleBar.CaptureMouse();
         BeginDrag(MouseId, e.GetPosition(this));
     }
 
     void TitleMouseMove(object? sender, MouseEventArgs e)
     {
-        if (e.StylusDevice != null) return;
+        if (FromTouch(e)) return;
         DragTo(MouseId, e.GetPosition(this));
     }
 
     void TitleMouseUp(object? sender, MouseButtonEventArgs e)
     {
-        if (e.StylusDevice != null) return;
+        if (FromTouch(e)) return;
         EndDrag(MouseId);
         _titleBar.ReleaseMouseCapture();
     }

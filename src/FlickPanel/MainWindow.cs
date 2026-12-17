@@ -33,6 +33,8 @@ internal sealed class Gesture
     public KeyDef Key = null!;
     public KanaKey? Kana;   // 押した時点のキーの中身（途中で入力面が変わっても変えない）
     public Point Start, Current;
+    public Point Peak;      // 起点から最も離れた位置（離す瞬間に指が少し戻っても、払った向きを失わないため）
+    public double PeakDistance;
     public Point KeyCenter;
     public Size Cell;
     public DateTime StartTime;
@@ -355,7 +357,8 @@ internal sealed class MainWindow : Window
     (KeyKind kind, KanaKey? kana, string label)[,] CurrentLayout()
     {
         string numLabel = _numberMode ? (_baseMode == Mode.Kana ? "あいう" : "abc") : "☆123";
-        string modeLabel = _baseMode == Mode.Kana ? "ABC" : "あいう";
+        // 左下は あいう → abc → 数字・記号 → あいう … の順に切り替える（ラベルは次に移る面）
+        string modeLabel = _numberMode ? "あいう" : _baseMode == Mode.Kana ? "ABC" : "☆123";
         var c0 = (KeyKind.NumberMode, (KanaKey?)null, numLabel);
         var bs = (KeyKind.Backspace, (KanaKey?)null, "⌫");
         var left = (KeyKind.Left, (KanaKey?)null, "←");
@@ -816,7 +819,7 @@ internal sealed class MainWindow : Window
     void MoveGesture(int id, Point p)
     {
         if (!_gestures.TryGetValue(id, out var g) || g.Kana == null) return;
-        g.Current = p;
+        Track(g, p);
         if (!g.Flicking && !g.LongPress && Distance(g.Start, p) >= _s.TapMaxDistance)
         {
             g.Flicking = true;
@@ -848,7 +851,7 @@ internal sealed class MainWindow : Window
             }
             return;
         }
-        g.Current = p;
+        Track(g, p);
         var dir = Select(g);
         var output = g.Kana.Get(dir) ?? g.Kana.Center;
         Commit(output);
@@ -871,12 +874,25 @@ internal sealed class MainWindow : Window
     FlickDirection Select(Gesture g)
     {
         var k = g.Kana!;
-        if (g.LongPress)
-            return FlickJudge.NearestTile(g.Current.X - g.KeyCenter.X, g.Current.Y - g.KeyCenter.Y,
-                g.Cell.Width, g.Cell.Height, k.Has);
         double dx = g.Current.X - g.Start.X, dy = g.Current.Y - g.Start.Y;
+        // 一度でも払った（tapMaxDistance 以上動いた）のに、離す瞬間に指が起点の近くへ戻っていたら、
+        // いちばん遠くまで払った向きを使う（上下に払ったのに真ん中の文字になる、を防ぐ）。
+        // 長押しポップアップ中は、指を戻して真ん中を選び直せるように今の位置だけで決める
+        if (!g.LongPress && g.Flicking && Math.Sqrt(dx * dx + dy * dy) < _s.TapMaxDistance)
+        {
+            dx = g.Peak.X - g.Start.X;
+            dy = g.Peak.Y - g.Start.Y;
+        }
+        // 長押しポップアップ中も、タイルまで指を運ばなくても払った向きで選ぶ（短く払っても上下左右になる）。
         // 文字のない方向に払ったら、文字のある方向のうち近いものにする（何も入らない、をなくす）
         return FlickJudge.Resolve(FlickJudge.Judge(dx, dy, _s), dx, dy, k.Has);
+    }
+
+    static void Track(Gesture g, Point p)
+    {
+        g.Current = p;
+        double d = Distance(g.Start, p);
+        if (d > g.PeakDistance) { g.PeakDistance = d; g.Peak = p; }
     }
 
     void ShowPopup(Gesture g)
@@ -917,7 +933,7 @@ internal sealed class MainWindow : Window
             if (_comp.IsEmpty) ImeControl.CloseNow();
             KeySender.SendUnicode(o.Label);
             _comp.Append(o.Label);
-            _shown += o.Label;
+            _shown = _comp.Reading; // 読みの途中（← で戻った所）に入ることもある
         }
         else if (o.IsKana && o.Kind == OutputKind.Romaji)
         {
@@ -927,7 +943,7 @@ internal sealed class MainWindow : Window
                 if (_comp.IsEmpty) ImeControl.CloseNow(); // IME に横取りされないように
                 KeySender.SendUnicode(o.Label);
                 _comp.Append(o.Label);
-                _shown += o.Label;
+                _shown = _comp.Reading;
                 Trace($"kana {o.Label}");
             }
             else
@@ -989,6 +1005,9 @@ internal sealed class MainWindow : Window
     void ReplaceShown(string text)
     {
         Trace($"replace -> [{text}]");
+        // ← で読みの途中に戻っていたら、まず読みの末尾までカーソルを戻す（Backspace で読みを丸ごと消すため）
+        for (int i = _comp.AfterCaret; i > 0; i--) KeySender.SendKey(Native.VK_RIGHT, pauseAfterMs: 15);
+        _comp.MoveToEnd();
         int n = new System.Globalization.StringInfo(_shown).LengthInTextElements;
         // 一気に送るとメモ帳などが取りこぼすので、1 キーずつ少し間を空ける
         for (int i = 0; i < n; i++) KeySender.SendKey(Native.VK_BACK, pauseAfterMs: 25);
@@ -1012,14 +1031,15 @@ internal sealed class MainWindow : Window
                 _lastKana = null;
                 _lastLetter = null;
                 KeySender.SendKey(Native.VK_BACK);
-                if (Native.GetForegroundWindow() != _lastWindow || _convIndex >= 0 || !OwnConversion)
+                // 読みの先頭より前を消した（カーソルが読みの先頭にあった）ときも、読みの追跡はやめる
+                if (Native.GetForegroundWindow() != _lastWindow || _convIndex >= 0 || !OwnConversion || _comp.Caret == 0)
                 {
                     ClearComposition();
                 }
                 else
                 {
                     _comp.Backspace();
-                    if (_shown.Length > 0) _shown = _shown[..^1];
+                    _shown = _comp.Reading;
                 }
                 RefreshCandidates();
                 break;
@@ -1027,8 +1047,10 @@ internal sealed class MainWindow : Window
                 ForgetLast();
                 HidePanel(restoreFocus: true);
                 break;
-            case KeyKind.Left: ForgetLast(); KeySender.SendKey(Native.VK_LEFT); break;
-            case KeyKind.Right: ForgetLast(); KeySender.SendKey(Native.VK_RIGHT); break;
+            case KeyKind.Left:
+            case KeyKind.Right:
+                MoveCaret(kind == KeyKind.Left);
+                break;
             case KeyKind.Space:
                 // 読みがあれば「変換」：押すたびに次の候補に置き換える
                 if (OwnConversion && !_comp.IsEmpty && _cands.Count > 0 && Native.GetForegroundWindow() == _lastWindow)
@@ -1060,11 +1082,32 @@ internal sealed class MainWindow : Window
                 break;
             case KeyKind.ModeToggle:
                 ForgetLast();
-                _baseMode = _baseMode == Mode.Kana ? Mode.Alpha : Mode.Kana;
-                _numberMode = false;
+                // あいう → abc → 数字・記号 → あいう
+                if (_numberMode) { _numberMode = false; _baseMode = Mode.Kana; }
+                else if (_baseMode == Mode.Kana) _baseMode = Mode.Alpha;
+                else _numberMode = true;
                 ApplyLayout();
                 if (_baseMode == Mode.Kana && !OwnConversion) _ = EnsureImeOnAsync();
                 break;
+        }
+    }
+
+    /// <summary>
+    /// ← →：読みの途中にいる間は確定せず、読みの中でカーソルを動かす（戻った所の文字に ゛゜小 を付けられる）。
+    /// 読みの外へ出るとき・変換中・別のアプリに移っていたときは、今までどおり確定して動かす
+    /// </summary>
+    void MoveCaret(bool left)
+    {
+        bool inside = OwnConversion && !_comp.IsEmpty && _convIndex < 0
+            && Native.GetForegroundWindow() == _lastWindow
+            && (left ? _comp.MoveLeft() : _comp.MoveRight());
+        if (!inside) ForgetLast();
+        KeySender.SendKey(left ? Native.VK_LEFT : Native.VK_RIGHT);
+        if (inside)
+        {
+            _lastKana = _comp.BeforeCaret; // ゛゜小 はカーソルの直前の文字に付く
+            _lastLetter = null;
+            Trace(left ? "caret left" : "caret right");
         }
     }
 
@@ -1150,7 +1193,7 @@ internal sealed class MainWindow : Window
             KeySender.SendKey(Native.VK_BACK);
             KeySender.SendUnicode(next);
             _comp.ReplaceLast(next);
-            if (_shown.Length > 0) _shown = _shown[..^1] + next;
+            _shown = _comp.Reading;
             Trace($"dakuten {next}");
         }
         else

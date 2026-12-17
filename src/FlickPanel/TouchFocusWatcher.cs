@@ -150,6 +150,7 @@ internal sealed class TouchFocusWatcher : IDisposable
             string info = "focus=null";
             int[]? focusId = null;
             bool changed = false; // 前回からフォーカスが別の要素に移ったか
+            bool near = false; // タッチした位置がその入力欄の近くか
             try
             {
                 var e = AutomationElement.FocusedElement;
@@ -169,16 +170,21 @@ internal sealed class TouchFocusWatcher : IDisposable
                     {
                         at = new Native.POINT { X = (int)(b.Left + b.Width / 2), Y = (int)(b.Top + b.Height / 2) };
                         inside = touchPt is { } t && IsTouchOnField(t, b, e.Current.ProcessId);
+                        near = touchPt is { } t2 && IsNear(t2, b, NearSlack);
                     }
                 }
             }
             catch (Exception ex) { info += " error=" + ex.GetType().Name; } // 要素が消えた・応答がないなど
-            if (text == true) info += $" touch={ptSource}{(inside ? ":on-field" : ":off-field")}{(changed ? " new-focus" : "")}";
+            if (text == true) info += $" touch={ptSource}{(inside ? ":on-field" : near ? ":near-field" : ":off-field")}{(changed ? " new-focus" : "")}";
+            // 新しくフォーカスが来た欄でも、タッチがその近く（欄の飾り枠・余白を押した）でなければ出さない。
+            // Discord などはチャンネルやボタンを押すと、アプリが自分でメッセージ欄にフォーカスを移すため。
+            // タッチ位置が生データで読めないとき（カーソル位置で代用）は位置が当てにならないので、従来どおりフォーカスの移動だけで判断
+            bool byTouch = inside || (changed && (near || ptSource == "cursor"));
             dispatcher.BeginInvoke(() =>
             {
                 _checking = false;
                 if (focusId != null) _lastFocusId = focusId;
-                Apply(text, inside || changed, at, info);
+                Apply(text, byTouch, at, info);
                 if (_again) { _again = false; Evaluate(); }
             });
         });
@@ -211,12 +217,16 @@ internal sealed class TouchFocusWatcher : IDisposable
     /// </summary>
     static bool IsTouchOnField(Native.POINT t, System.Windows.Rect b, int pid)
     {
-        const double Slack = 16; // 物理ピクセル
-        if (t.X >= b.Left - Slack && t.X <= b.Right + Slack && t.Y >= b.Top - Slack && t.Y <= b.Bottom + Slack)
-            return true;
+        if (IsNear(t, b, 16)) return true; // 16 物理ピクセル
         try { return System.Diagnostics.Process.GetProcessById(pid).ProcessName == "SearchHost"; }
         catch (Exception) { return false; }
     }
+
+    /// <summary>「近く」の幅（物理ピクセル）。入力欄の枠や余白（Claude・Discord の入力欄は文字の行より枠が大きい）を押した分</summary>
+    const double NearSlack = 100;
+
+    static bool IsNear(Native.POINT t, System.Windows.Rect b, double slack) =>
+        t.X >= b.Left - slack && t.X <= b.Right + slack && t.Y >= b.Top - slack && t.Y <= b.Bottom + slack;
 
     /// <summary>文字を入力できる欄か。読み取り専用の欄・ボタン・Web ページ本体などは除く。</summary>
     internal static bool IsTextInput(AutomationElement e)

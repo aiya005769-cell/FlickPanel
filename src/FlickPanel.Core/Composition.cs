@@ -16,23 +16,62 @@ public sealed class Composition
     public int Length => _reading.Length;
     public bool IsEmpty => _reading.Length == 0;
 
-    public void Append(string kana) => _reading.Append(kana);
+    /// <summary>読みの中のカーソル位置（0 = 先頭の前、Length = 末尾）。← → で読みの途中に戻れる</summary>
+    public int Caret { get; private set; }
 
-    /// <summary>゛゜小キーで最後の 1 文字を置き換えた</summary>
+    /// <summary>カーソルの直前の 1 文字（゛゜小キーの対象）。なければ null</summary>
+    public string? BeforeCaret => Caret > 0 ? _reading[Caret - 1].ToString() : null;
+
+    /// <summary>カーソルの位置にかなを入れた</summary>
+    public void Append(string kana)
+    {
+        _reading.Insert(Caret, kana);
+        Caret += kana.Length;
+    }
+
+    /// <summary>゛゜小キーでカーソル直前の 1 文字を置き換えた</summary>
     public void ReplaceLast(string kana)
     {
-        if (_reading.Length == 0) return;
-        _reading.Length--;
-        _reading.Append(kana);
+        if (Caret == 0) return;
+        _reading.Remove(Caret - 1, 1);
+        _reading.Insert(Caret - 1, kana);
+        Caret += kana.Length - 1;
     }
 
-    /// <summary>⌫ を送った（未確定文字列が 1 文字減る）</summary>
+    /// <summary>⌫ を送った（カーソル直前の 1 文字が消える）</summary>
     public void Backspace()
     {
-        if (_reading.Length > 0) _reading.Length--;
+        if (Caret == 0) return;
+        _reading.Remove(Caret - 1, 1);
+        Caret--;
     }
 
-    public void Clear() => _reading.Clear();
+    /// <summary>カーソルを 1 文字左へ。読みの先頭より前には行かない（false を返す）</summary>
+    public bool MoveLeft()
+    {
+        if (Caret == 0) return false;
+        Caret--;
+        return true;
+    }
+
+    /// <summary>カーソルを 1 文字右へ。読みの末尾より後ろには行かない（false を返す）</summary>
+    public bool MoveRight()
+    {
+        if (Caret >= _reading.Length) return false;
+        Caret++;
+        return true;
+    }
+
+    /// <summary>カーソルが末尾に来るまでに必要な → の数</summary>
+    public int AfterCaret => _reading.Length - Caret;
+
+    public void MoveToEnd() => Caret = _reading.Length;
+
+    public void Clear()
+    {
+        _reading.Clear();
+        Caret = 0;
+    }
 }
 
 public static class Candidates

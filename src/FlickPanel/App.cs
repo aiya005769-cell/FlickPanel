@@ -119,6 +119,7 @@ internal sealed class App : Application
             hide: () => { if (_panel is { IsVisible: true }) _panel.HidePanel(restoreFocus: false); });
         _panel.TouchSeen += _touch.Touched;
         _panel.PanelTouched += _touch.PanelTouched;
+        _touch.RawTouch += _panel.OnRawTouch; // 入力欄を指で触ってカーソルを動かしたのに気づく
 
         // モニターをつないだ・外したら、パネルが見えない場所に残らないようにする
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged += (_, _) =>

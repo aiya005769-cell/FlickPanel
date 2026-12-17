@@ -84,7 +84,11 @@ internal sealed class TouchFocusWatcher : IDisposable
     {
         if (msg == WM_INPUT)
         {
-            if (_enabled() && TouchPoint.Read(lParam) is { } p) { _rawPt = p; _rawPtTime = DateTime.UtcNow; }
+            if (TouchPoint.Read(lParam) is { } p)
+            {
+                if (_enabled()) { _rawPt = p; _rawPtTime = DateTime.UtcNow; }
+                RawTouch?.Invoke(p);
+            }
             TouchedFrom("raw");
         }
         return IntPtr.Zero;
@@ -95,6 +99,9 @@ internal sealed class TouchFocusWatcher : IDisposable
     DateTime _rawPtTime = DateTime.MinValue;
     // 前回調べたときにフォーカスがあった要素（フォーカスが新しい入力欄に移ったかを見る）
     int[]? _lastFocusId;
+
+    /// <summary>タッチスクリーンの生データで触った位置（物理ピクセル。UI スレッド）</summary>
+    public event Action<Native.POINT>? RawTouch;
 
     /// <summary>画面のどこかがタッチされた（UI スレッドで呼ぶ）</summary>
     public void Touched() => TouchedFrom("hook");

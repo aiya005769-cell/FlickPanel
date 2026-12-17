@@ -98,8 +98,8 @@ internal sealed class MainWindow : Window
         ApplySettings(_s, reposition: true);
 
         SourceInitialized += OnSourceInitialized;
-        PreviewTouchDown += (_, _) => PanelTouched?.Invoke();
-        PreviewTouchUp += (_, _) => PanelTouched?.Invoke();
+        PreviewTouchDown += (_, _) => { _lastPanelTouch = DateTime.UtcNow; PanelTouched?.Invoke(); };
+        PreviewTouchUp += (_, _) => { _lastPanelTouch = DateTime.UtcNow; PanelTouched?.Invoke(); };
         _store.Changed += s => ApplySettings(s, reposition: true); // 再起動なしで反映
     }
 
@@ -117,6 +117,36 @@ internal sealed class MainWindow : Window
 
     /// <summary>画面のどこかが指・ペンで押された／離された（UI スレッド）</summary>
     public event Action? TouchSeen;
+
+    DateTime _lastPanelTouch = DateTime.MinValue;
+    DispatcherTimer? _outsideTouchCheck;
+
+    /// <summary>
+    /// タッチスクリーンの生データで、どこかが指で触られた（物理ピクセル）。
+    /// Chrome・Electron などは指で触ってもマウス操作が作られず、入力欄を指で触ってカーソルを動かしても
+    /// 気づけなかった（読みの続き・濁点が違う所に入る）。パネルの外を触ったら、読みの追跡をやめる
+    /// </summary>
+    public void OnRawTouch(Native.POINT p)
+    {
+        if (_comp.IsEmpty && _lastKana == null && _lastLetter == null) return;
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (IsVisible && Native.GetWindowRect(hwnd, out var r) && p.X >= r.Left && p.X < r.Right && p.Y >= r.Top && p.Y < r.Bottom)
+            return;
+        // 生データの位置がずれていてもパネルのキー操作を外のタッチと間違えないよう、少し待って
+        // その間にパネルが触られていなければ外のタッチとみなす
+        if (_outsideTouchCheck == null)
+        {
+            _outsideTouchCheck = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
+            _outsideTouchCheck.Tick += (_, _) =>
+            {
+                _outsideTouchCheck!.Stop();
+                if (DateTime.UtcNow - _lastPanelTouch < TimeSpan.FromMilliseconds(500) || _gestures.Count > 0) return;
+                Trace("outside touch");
+                OnOutsideInput();
+            };
+        }
+        if (!_outsideTouchCheck.IsEnabled) _outsideTouchCheck.Start();
+    }
 
     InputWatcher? _watcher;
 
@@ -427,7 +457,8 @@ internal sealed class MainWindow : Window
     void ApplyFonts()
     {
         double keyH = _keyH;
-        bool showHints = keyH >= 44; // 小さいキーでは四隅の小さい文字を省く
+        bool showHints = true; // 小さいキーでも上下左右の文字は出す（小さい字でも、どこに払えば何が出るかわかるように）
+        bool small = keyH < 44;
         foreach (var def in _keys)
         {
             if (def.Main == null) continue;
@@ -435,13 +466,18 @@ internal sealed class MainWindow : Window
             if (def.Kind != KeyKind.Kana) size = Math.Max(10, keyH * 0.28);
             else if (def.Label.Length >= 4) size = Math.Max(10, keyH * 0.28);  // 「PQRS」「@#/&_」など
             else if (def.Label.Length >= 2) size = Math.Max(11, keyH * 0.34);  // 「ABC」など
-            else size = keyH * 0.48;
+            else size = keyH * (small ? 0.38 : 0.48); // 小さいキーでは上下の小さい文字と重ならないよう少し小さく
             def.Main.FontSize = size;
             foreach (var h in def.Hints)
             {
                 h.Visibility = showHints ? Visibility.Visible : Visibility.Collapsed;
-                h.FontSize = Math.Max(9, keyH * 0.17);
-                h.Margin = new Thickness(keyH * 0.10, keyH * 0.03, keyH * 0.10, keyH * 0.03);
+                // 小さいキーでは、上の字・真ん中の字・下の字が縦に収まる大きさにする（かなり小さくなる）
+                h.FontSize = small ? Math.Max(4, keyH * 0.21) : Math.Max(9, keyH * 0.17);
+                // 行の高さを字の大きさぴったりにして、上下の字をキーの端へ寄せる
+                h.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+                h.LineHeight = small ? h.FontSize : double.NaN;
+                h.Margin = small ? new Thickness(keyH * 0.08, 1, keyH * 0.08, 1)
+                    : new Thickness(keyH * 0.10, keyH * 0.03, keyH * 0.10, keyH * 0.03);
             }
         }
     }
@@ -1184,8 +1220,14 @@ internal sealed class MainWindow : Window
 
     void ApplyDakuten()
     {
-        // 前面ウィンドウが変わっていたら、関係ない文字を消さないよう何もしない
-        if (_lastKana == null || Native.GetForegroundWindow() != _lastWindow) { _lastKana = null; return; }
+        // 直前に入れた文字がわからない（入力欄を指で触ってカーソルを動かした・別のアプリに移った など）ときは、
+        // 入力先のアプリにカーソル直前の文字を聞いて、それを置き換える
+        if (_lastKana == null || Native.GetForegroundWindow() != _lastWindow)
+        {
+            _lastKana = null;
+            if (OwnConversion) _ = ApplyDakutenAtCaretAsync();
+            return;
+        }
         var next = DakutenCycle.NextOf(_lastKana);
         if (next == null) return;
         if (OwnConversion)
@@ -1206,6 +1248,33 @@ internal sealed class MainWindow : Window
         _lastKana = next;
         RefreshCandidates();
         if (_s.DebugOverlay) _debugText.Text = $"゛゜小 → 「{next}」";
+    }
+
+    bool _dakutenBusy;
+
+    /// <summary>カーソルの直前の文字をアプリから読み、゛゜小 の次の形に置き換える（読みの追跡の外）</summary>
+    async Task ApplyDakutenAtCaretAsync()
+    {
+        if (_dakutenBusy) return; // 連打で二重に置き換えない
+        _dakutenBusy = true;
+        try
+        {
+            var fg = Native.GetForegroundWindow();
+            var before = await TextCaret.CharBeforeCaretAsync();
+            if (before == null || Native.GetForegroundWindow() != fg) return;
+            var next = DakutenCycle.NextOf(before);
+            if (next == null) return;
+            Trace($"dakuten at caret {before} -> {next}");
+            if (!_comp.IsEmpty || _convIndex >= 0) Finish(); // 前の読みはもう触らない
+            ImeControl.CloseNow(); // IME に横取りされないように
+            KeySender.SendKey(Native.VK_BACK);
+            KeySender.SendUnicode(next);
+            // 続けて押したときは、いま入れた文字をそのまま次の形にする
+            _lastKana = next;
+            _lastWindow = fg;
+            if (_s.DebugOverlay) _debugText.Text = $"゛゜小 → 「{next}」";
+        }
+        finally { _dakutenBusy = false; }
     }
 
     // ------------------------------------------------------------------ 変換候補バー

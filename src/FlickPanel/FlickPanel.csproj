@@ -13,6 +13,10 @@
     <AssemblyName>FlickPanel</AssemblyName>
     <RootNamespace>FlickPanel</RootNamespace>
   </PropertyGroup>
+  <!-- 十字（上下左右）の拾い方だけを 2187505 より前に戻した「前の感度」版。それ以外は同じソース -->
+  <PropertyGroup Condition="'$(ClassicFlick)' == 'true'">
+    <DefineConstants>$(DefineConstants);CLASSIC_FLICK</DefineConstants>
+  </PropertyGroup>
   <ItemGroup>
     <!-- タスクトレイ（NotifyIcon）だけ WinForms を使う。WPF と名前がぶつかるので暗黙の using は外す -->
     <Using Remove="System.Windows.Forms" />

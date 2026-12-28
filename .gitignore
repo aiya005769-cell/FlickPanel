@@ -4,6 +4,7 @@ obj/
 publish/
 dist/FlickPanel.exe
 dist/FlickPanel/FlickPanel.exe
+dist/FlickPanel-OldFlick/FlickPanel.exe
 dist/*.zip
 *.pdb
 

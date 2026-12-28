@@ -76,6 +76,14 @@ dotnet publish src\FlickPanel\FlickPanel.csproj -c Release -r win-x64 --self-con
 
   そのあと `dist\FlickPanel` を zip にする（install.ps1・インストール.cmd・アンインストール.cmd・はじめにお読みください.txt は残る）
 
+### 「前の感度」版（`dist\FlickPanel-OldFlick`）
+
+- 十字（上下左右）の拾い方だけを、入力しやすくする前（2187505 より前）に戻した版。同じソースから `-p:ClassicFlick=true` を付けて作る（違いは `MainWindow.Select` の `CLASSIC_FLICK`）
+  - 払ったあと離す瞬間に指が起点の近くへ戻ると、真ん中の文字になる
+  - 長押しで十字が出ている間は、指に最も近いタイルの文字になる（短く払っただけでは真ん中のまま）
+- 通常版と同じ場所にインストールされるので、最後に「インストール.cmd」を実行した方に入れ替わる。タスクトレイの「あ」にマウスを乗せると、この版は「FlickPanel 前の感度」と出る
+- 作り直すとき：上の `dotnet publish` に `-p:ClassicFlick=true` を足し、`-o dist\FlickPanel-OldFlick` にする
+
 ## インストール（パソコン起動時に自動で起動）
 
 ```powershell

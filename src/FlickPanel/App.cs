@@ -144,7 +144,11 @@ internal sealed class App : Application
         _tray = new Forms.NotifyIcon
         {
             Icon = MakeIcon(),
+#if CLASSIC_FLICK
+            Text = "FlickPanel 前の感度（入力欄を指でタッチすると出ます。クリックで表示／非表示）",
+#else
             Text = "FlickPanel（入力欄を指でタッチすると出ます。クリックで表示／非表示）",
+#endif
             ContextMenuStrip = menu,
             Visible = true,
         };

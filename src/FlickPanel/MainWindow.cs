@@ -905,12 +905,18 @@ internal sealed class MainWindow : Window
 
     /// <summary>
     /// 今の指の位置で選ばれる方向。表示中の候補と、離したときの入力は必ずこの関数で決める。
-    /// 長押しポップアップ中は指に最も近いタイル、それ以外は起点からのフリック方向。
+    /// 起点からのフリック方向が基本（「前の感度」版は、長押しポップアップ中だけ指に最も近いタイル）。
     /// </summary>
     FlickDirection Select(Gesture g)
     {
         var k = g.Kana!;
         double dx = g.Current.X - g.Start.X, dy = g.Current.Y - g.Start.Y;
+#if CLASSIC_FLICK
+        // 「前の感度」版（-p:ClassicFlick=true）：長押し中は指に最も近いタイル、それ以外は離した位置だけで決める
+        if (g.LongPress)
+            return FlickJudge.NearestTile(g.Current.X - g.KeyCenter.X, g.Current.Y - g.KeyCenter.Y,
+                g.Cell.Width, g.Cell.Height, k.Has);
+#else
         // 一度でも払った（tapMaxDistance 以上動いた）のに、離す瞬間に指が起点の近くへ戻っていたら、
         // いちばん遠くまで払った向きを使う（上下に払ったのに真ん中の文字になる、を防ぐ）。
         // 長押しポップアップ中は、指を戻して真ん中を選び直せるように今の位置だけで決める
@@ -920,6 +926,7 @@ internal sealed class MainWindow : Window
             dy = g.Peak.Y - g.Start.Y;
         }
         // 長押しポップアップ中も、タイルまで指を運ばなくても払った向きで選ぶ（短く払っても上下左右になる）。
+#endif
         // 文字のない方向に払ったら、文字のある方向のうち近いものにする（何も入らない、をなくす）
         return FlickJudge.Resolve(FlickJudge.Judge(dx, dy, _s), dx, dy, k.Has);
     }

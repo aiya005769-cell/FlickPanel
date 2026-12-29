@@ -61,11 +61,22 @@ internal sealed class SettingsStore : IDisposable
     {
         if (!File.Exists(FilePath))
         {
-            var d = new FlickSettings();
+            var d = ForThisVersion(new FlickSettings());
             Save(d);
             return d;
         }
-        return TryRead(out var s) ? s : new FlickSettings();
+        return TryRead(out var s) ? s : ForThisVersion(new FlickSettings());
+    }
+
+    /// <summary>十字と見なす距離を、この版（通常版／「前の感度」版）の値にする</summary>
+    static FlickSettings ForThisVersion(FlickSettings s)
+    {
+#if CLASSIC_FLICK
+        s.TapMaxDistance = s.TapDistanceOld;
+#else
+        s.TapMaxDistance = s.TapDistanceEasy;
+#endif
+        return s;
     }
 
     bool TryRead(out FlickSettings settings)
@@ -76,7 +87,7 @@ internal sealed class SettingsStore : IDisposable
             try
             {
                 var text = File.ReadAllText(FilePath, Encoding.UTF8);
-                settings = (JsonSerializer.Deserialize<FlickSettings>(text, Json) ?? new FlickSettings()).Normalize();
+                settings = ForThisVersion((JsonSerializer.Deserialize<FlickSettings>(text, Json) ?? new FlickSettings()).Normalize());
                 return true;
             }
             catch (IOException) { Thread.Sleep(50); }  // エディタが書き込み中

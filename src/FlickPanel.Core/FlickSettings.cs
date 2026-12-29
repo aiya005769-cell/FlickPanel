@@ -3,7 +3,15 @@
 /// <summary>settings.json の内容。プロパティ名は JSON では camelCase。</summary>
 public sealed class FlickSettings
 {
-    /// <summary>タップと判定する最大移動距離（DIP）</summary>
+    /// <summary>通常版（十字が入りやすい）で、タップと判定する最大移動距離（DIP）</summary>
+    public double TapDistanceEasy { get; set; } = 10;
+    /// <summary>「前の感度」版で、タップと判定する最大移動距離（DIP）</summary>
+    public double TapDistanceOld { get; set; } = 16;
+    /// <summary>
+    /// 実際に使う値。設定ファイルは 2 つの版で共通なので、版ごとの値から起動した版のものを入れる（SettingsStore）。
+    /// 以前の版が書いた tapMaxDistance は読まない（片方で変えた値がもう片方にも効いてしまうため）
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
     public double TapMaxDistance { get; set; } = 10;
     /// <summary>1 より大きいほど縦方向（上下）を優先する</summary>
     public double VerticalBias { get; set; } = 1.0;
@@ -45,6 +53,8 @@ public sealed class FlickSettings
     /// <summary>おかしな値を安全な範囲に丸める。</summary>
     public FlickSettings Normalize()
     {
+        if (!(TapDistanceEasy >= 0)) TapDistanceEasy = 10;
+        if (!(TapDistanceOld >= 0)) TapDistanceOld = 16;
         if (!(TapMaxDistance >= 0)) TapMaxDistance = 10;
         if (!(VerticalBias > 0)) VerticalBias = 1.0;
         LongPressMs = Math.Clamp(LongPressMs, 50, 5000);

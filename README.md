@@ -78,7 +78,8 @@ dotnet publish src\FlickPanel\FlickPanel.csproj -c Release -r win-x64 --self-con
 
 ### 「前の感度」版（`dist\FlickPanel-OldFlick`）
 
-- 十字（上下左右）の拾い方だけを、入力しやすくする前（2187505 より前）に戻した版。同じソースから `-p:ClassicFlick=true` を付けて作る（違いは `MainWindow.Select` の `CLASSIC_FLICK`）
+- 十字（上下左右）の拾い方を、入力しやすくする前（2187505 より前）に戻し、さらに入りにくくした版。同じソースから `-p:ClassicFlick=true` を付けて作る（違いは `MainWindow.Select` の `CLASSIC_FLICK`）
+  - 十字と見なすまでの距離が長い（初期値 16。通常版は 10）
   - 払ったあと離す瞬間に指が起点の近くへ戻ると、真ん中の文字になる
   - 長押しで十字が出ている間は、指に最も近いタイルの文字になる（短く払っただけでは真ん中のまま）
 - 通常版と同じ場所にインストールされるので、最後に「インストール.cmd」を実行した方に入れ替わる。タスクトレイの「あ」にマウスを乗せると、この版は「FlickPanel 前の感度」と出る
@@ -110,7 +111,8 @@ dotnet test FlickPanel.slnx
 
 | 項目 | 初期値 | 内容 |
 |---|---|---|
-| tapMaxDistance | 10 | タップと判定する最大移動距離（DIP）。これ以上動けば必ず上下左右のどれかになる |
+| tapDistanceEasy | 10 | 通常版で、タップと判定する最大移動距離（DIP）。これ以上動けば必ず上下左右のどれかになる |
+| tapDistanceOld | 16 | 「前の感度」版での同じ値。2 つは別々に覚えるので、片方を変えてももう片方は変わらない（以前の tapMaxDistance は使わない） |
 | verticalBias | 1.0 | 大きいほど上下を優先。「ほ」が「へ」「ひ」に流れるなら 1.3〜1.5 に上げる |
 | longPressMs | 250 | 長押しポップアップまでの時間 |
 | repeatDelayMs / repeatIntervalMs | 400 / 50 | ⌫ ← → 空白 のキーリピート |
